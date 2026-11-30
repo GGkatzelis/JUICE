@@ -130,5 +130,7 @@ A PARTICULAR PURPOSE. See the GNU General Public License for more details.
 
 ## Contact
 
+Bug reports, questions and changes: see [CONTRIBUTING.md](CONTRIBUTING.md).
+
 - Georgios Gkatzelis, Forschungszentrum Jülich GmbH — [g.gkatzelis@fz-juelich.de](mailto:g.gkatzelis@fz-juelich.de)
 - Franz Rohrer, Forschungszentrum Jülich GmbH — [f.rohrer@fz-juelich.de](mailto:f.rohrer@fz-juelich.de)
