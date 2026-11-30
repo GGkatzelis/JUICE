@@ -258,6 +258,10 @@ class ExperimentSpec:
     partitioning: bool = False
     volatility_method: str = "simpol"
     partition_cstar_max: float = 1.0e7
+    # wall capacity C_w = s * 5.33 * max(1, C*^0.6): the C* (ug m-3) above which it no longer rises (Krechmer's cap
+    # is 1e4; make_soa_condensation.wall_capacity). 0 = no limit: the rise is extrapolated to every C* (the scheme
+    # as it was before 30 Nov 2026)
+    partition_cw_cap: float = 0.0
     # particles for the partitioning (particles.py): "none" (CS = 0, walls only), "mono" (one size and number) or
     # "file" (a measured size distribution → CS at every time, ENZ column CS)
     particles: str = "none"
@@ -735,6 +739,11 @@ def partitioning_lines(spec: ExperimentSpec) -> List[str]:
         out += [f"; WALL: {spec.conditions.chamber_name} A/V = {p.surface_m2 / p.volume_m3:.3g} 1/m, {s:.3g} x SAPHIR's: "
                 "gas-wall deposition and wall capacity scaled",
                 f"KFWALL = CONST({v['KFWALL'] * s:.4E})", f"CW_SCALE = CONST({v['CW_SCALE'] * s:.4g})"]
+    cap = float(getattr(spec, "partition_cw_cap", 0.0) or 0.0)
+    if cap > 0 and partitioning_kind(spec) == "gecko":  # the base's include was written without the limit: the wall
+        capped = pt.capped_wall_lines(mreg.base(spec.base_mechanism).path("soa"), cap)   # evaporation of the species
+        if capped:                                                                       # above it is stated again
+            out += [f"; WALL: capacity C_w held constant above C* = {cap:g} ug m-3 ({len(capped)} species)"] + capped
     return out
 
 
@@ -1053,7 +1062,7 @@ def write_partitioning_include(spec: ExperimentSpec, chem: str) -> dict:
     r = vol.partitioning_species(names, load_species_db(base_id=spec.base_mechanism), spec.volatility_method,
                                  float(spec.partition_cstar_max or 0.0))
     path = os.path.join(chem, soa_include_name(spec))
-    emit_soa(r.species, path, seed=())
+    emit_soa(r.species, path, seed=(), cw_cap=float(getattr(spec, "partition_cw_cap", 0.0) or 0.0))
     m = vol.method(spec.volatility_method)
     with open(path, encoding="utf-8") as fh:
         body = fh.read()

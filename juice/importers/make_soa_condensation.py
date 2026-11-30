@@ -33,6 +33,19 @@ CW_SCALE=1.0      # <<< SINGLE TUNING KNOB for wall capacity Cw.  Cw_X = CW_SCAL
                   #     RAISE it to push SVOC+LVOC to the walls (less semi-volatile SOA on the aerosol;
                   #     ELVOC is C*-trapped and barely responds). e.g. 1 -> 3 -> 10 to match AMS organics.
 # --- rate-constant knobs (s-1); each is written into the include as CONST(...) ---
+# Upper limit (2026-11-30, F. Rohrer): Krechmer used a cap at C* = 1e4 ug/m3. Without one the C*^0.6 rise is
+#   extrapolated to every C*, which gives volatile compounds (an injected VOC, its first products) a large wall
+#   reservoir. cw_cap = a C* in ug/m3: C_w is held at the value it has there for every species above it.
+#   0 = no limit (the scheme as it was; the default).
+CW_CAP_DEFAULT=1.0E4   # the C* the windows offer for the limit (ug/m3)
+
+def wall_capacity(cstar, cap=0.0):
+    """C_w (ug/m3, at CW_SCALE = 1) of a species with saturation concentration `cstar` (ug/m3):
+    CW0*SV_RATIO*max(1, C*^CW_N), with C* replaced by `cap` above it when cap > 0."""
+    c=float(cstar)
+    if cap and float(cap)>0: c=min(c,float(cap))
+    return CW0*SV_RATIO*max(1.0, c**CW_N)
+
 KCOND =5.5E-3     # condensation sink CS, tau_CS ~ 3 min (SAPHIR, held constant)
 KFWALL=1.0E-3     # gas->wall deposition -- vapor-wall-loss SPEED knob
 KPWALL=5.0E-5     # <<< KNOB: particle wall loss (irrev.). SAPHIR seed sulfate (2026-07-02) -> tau~20h => set ~1.4E-5.
@@ -96,12 +109,13 @@ def _coa_lines(coa_floor, terms):
 GECKO_CW_MOL=1.2E-4      # mol/m3
 GECKO_KFWALL=1.111E-3    # s-1 (1/900 s)
 
-def emit_soa(sp, out_path, cw_scale=None, kcond=None, kfwall=None, kpwall=None, seed=None, coa_floor=0.5, cw_mode='krechmer'):
+def emit_soa(sp, out_path, cw_scale=None, kcond=None, kfwall=None, kpwall=None, seed=None, coa_floor=0.5, cw_mode='krechmer', cw_cap=0.0):
     """Write the SOA condensation include. Tuning knobs default to the module constants:
       cw_scale -> Cw wall capacity (SVOC+LVOC particle<->wall);  kpwall -> particle wall loss (s-1);
       kfwall -> gas->wall speed (s-1);  kcond -> condensation sink (s-1).
       coa_floor -> non-volatile COA baseline (ug/m3) added to the live organic mass (default 0.5).
-      seed -> (name,MW,nC,nO) inert injected seed (defaults to module SEED); pass () to disable."""
+      seed -> (name,MW,nC,nO) inert injected seed (defaults to module SEED); pass () to disable.
+      cw_cap -> C* (ug/m3) above which C_w no longer rises (wall_capacity); 0 = no limit."""
     if cw_scale is None: cw_scale=CW_SCALE
     if kcond  is None: kcond =KCOND
     if kfwall is None: kfwall=KFWALL
@@ -133,7 +147,10 @@ def emit_soa(sp, out_path, cw_scale=None, kcond=None, kfwall=None, kpwall=None, 
        ";     thermodynamic, no ke compensation -> strong/linear). Cite Krechmer for Cw(C*), justify A/V separately.",
        f";   *** This C*^{CW_N} rise IS ACTIVE: it is Krechmer's SVOC wall-condensation amplification -- higher C*",
        ";       sees a larger wall reservoir -> MORE SVOC partitions to the walls -> higher gas-phase loss.",
-       ";       ELVOC/LVOC (C*<1) sit on the plateau; only C*>1 (SVOC) are amplified. NOT simplified away. ***","",
+       ";       ELVOC/LVOC (C*<1) sit on the plateau; only C*>1 (SVOC) are amplified. NOT simplified away. ***",
+       *([f"; CW_CAP_CSTAR = {float(cw_cap):g}   ; ug/m3: C_w is held at its value at this C* for every species above it",
+          f";   (= {cw_scale*wall_capacity(cw_cap):.4g} ug/m3 at CW_SCALE={cw_scale:g}); the C*^{CW_N} rise is not extrapolated beyond it."]
+         if cw_cap and float(cw_cap)>0 and cw_mode!='gecko' else []),"",
        f"; --- COA: organic-aerosol mass (ug/m3) = cOA_start({coa_floor:g}) + 1.6606e-12 * sum(MW_X * SOA_X) ---",
        *_coa_lines(coa_floor, ([f'{_seed[1]:.3f}*SOA_{_seed[0]}'] if _seed else [])+[f'{MW:.3f}*SOA_{n}' for (n,MW,*_ ) in sp]),"",
        "; ============================ per-species partitioning (6 reactions each) ============================"]
@@ -142,7 +159,7 @@ def emit_soa(sp, out_path, cw_scale=None, kcond=None, kfwall=None, kpwall=None, 
         if cw_mode=='gecko':
             cw_base=GECKO_CW_MOL*MW*1e6                          # GECKO-A/M&Z: constant per species, no C* dependence (A/V 3.4 bag)
         else:
-            cw_base=CW0*SV_RATIO*max(1.0, float(cstar)**CW_N)   # CW_SCALE=1 wall capacity; runtime-scaled by the CW_SCALE variable below
+            cw_base=wall_capacity(cstar, cw_cap)                # CW_SCALE=1 wall capacity; runtime-scaled by the CW_SCALE variable below
         WPL=f"WALL_PL_{n}"   # per-species deposited (irreversible). Was element pools nC*WALL_PL_grp_C + ...
         L+=[f"{n} --> {SOA}",                    f"k[{n}-->{SOA}]=CONST(KCOND)",
             f"{SOA} --> {n}",                    f"k[{SOA}-->{n}]=CONST(KCOND*{cstar}/COA)",

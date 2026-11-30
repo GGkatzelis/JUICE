@@ -123,7 +123,7 @@ def cs_on_grid(path: str, date: str, grid_s: np.ndarray, T: float = 298.15, dn: 
 def soa_defaults() -> Dict[str, float]:
     from juice.importers import make_soa_condensation as soa
     return {"KCOND": soa.KCOND, "KFWALL": soa.KFWALL, "KPWALL": soa.KPWALL, "CW_SCALE": soa.CW_SCALE,
-            "COA0": 0.5, "CW_PRE": soa.CW0 * soa.SV_RATIO, "CW_N": soa.CW_N}
+            "COA0": 0.5, "CW_PRE": soa.CW0 * soa.SV_RATIO, "CW_N": soa.CW_N, "CW_CAP": 0.0}
 
 
 def read_soa_include(path: str) -> Dict:
@@ -138,12 +138,33 @@ def read_soa_include(path: str) -> Dict:
         m = re.search(rf"^\s*{k}\s*=\s*CONST\(\s*([0-9.eEdD+\-]+)\s*\)", text, re.M)
         if m:
             out[k] = float(m.group(1).replace("D", "E").replace("d", "e"))
+    m = re.search(r"^;\s*CW_CAP_CSTAR\s*=\s*([0-9.eE+\-]+)", text, re.M)
+    if m:
+        out["CW_CAP"] = float(m.group(1))
     m = re.search(r"^\s*COA\s*=\s*CONST\(\s*([0-9.eE+\-]+)", text, re.M)
     if m:
         out["COA0"] = float(m.group(1))
     cw = {n: float(v) for n, v in re.findall(r"k\[WALL_(\w+)-->\1\]=CONST\(KFWALL\*[0-9.eE+\-]+/\(([0-9.eE+\-]+)\*CW_SCALE\)\)", text)}
     for name, cstar in re.findall(r"k\[SOA_(\w+)-->\1\]=CONST\(KCOND\*([0-9.eE+\-]+)/COA\)", text):
         out["species"].append((name, float(cstar), cw.get(name, float("nan"))))
+    return out
+
+
+def capped_wall_lines(path: str, cap: float) -> List[str]:
+    """EASY lines that hold the wall capacity constant above C* = `cap` (ug m-3) for a partitioning include that was
+    written without the limit (a GECKO-A base's): the wall-evaporation rate of every species above it, stated again
+    with C_w at the limit.  Species whose C_w in the file is not the scheme's C*^0.6 value (GECKO-A's own wall
+    parameters) are left as they are.  [] with no limit, no file, or nothing above the limit."""
+    import os
+    from juice.importers import make_soa_condensation as soa
+    if not cap or cap <= 0 or not path or not os.path.isfile(path):
+        return []
+    text = open(path, encoding="latin-1").read()
+    out = []
+    for name, cstar, cw in re.findall(r"k\[WALL_(\w+)-->\1\]=CONST\(KFWALL\*([0-9.eE+\-]+)/\(([0-9.eE+\-]+)\*CW_SCALE\)\)", text):
+        c = float(cstar)
+        if c > cap and abs(float(cw) / soa.wall_capacity(c) - 1.0) < 1e-3:
+            out.append(f"k[WALL_{name}-->{name}]=CONST(KFWALL*{cstar}/({soa.wall_capacity(c, cap):.4g}*CW_SCALE))")
     return out
 
 

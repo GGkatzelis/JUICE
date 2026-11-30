@@ -392,6 +392,15 @@ The wall terms of the include were set for SAPHIR (A/V = 320 m² / 276 m³). In 
 deposition k_gw and the wall capacity C_w are scaled with the chamber profile's A/V; a profile without its wall
 area keeps SAPHIR's values (noted under 'Needs attention'). The particle wall loss k_pw is not per chamber yet.
 
+**The wall capacity above a chosen C\*.** The capacity is C_w = s · 5.33 · max(1, C\*^0.6) µg m⁻³ (Krechmer et al.,
+2016, scaled to the chamber). By default the rise with C\* has no upper limit, so volatile compounds, such as an
+injected VOC and its first products, see a large wall reservoir. The row *Wall capacity* of the panel has the
+option *Hold C_w constant above C\* =* (1e4 µg m⁻³ when ticked, Krechmer's cap; any value can be typed): every
+species above it gets the capacity at the limit. At SAPHIR's values the wall then holds 0.13 % of a compound with
+C\* = 10⁶ µg m⁻³ at equilibrium, against 2.1 % without the limit; the panel shows these numbers for the chamber
+of the experiment. The option applies to the MCM and to a GECKO-A base with the Krechmer wall; it is off unless
+ticked, so earlier experiments run as before. From code: `exp.partition_cw_cap = 1e4`.
+
 **Partitioning with the MCM.** With chosen compounds the same scheme is available for the MCM; it is off unless
 ticked. Every closed-shell organic species of the mechanism subset and its add-ons gets the six reactions
 (radicals, CO, CO₂ and CH₄ do not), written to `chemistry/<name>.SOA.include`. Their volatility C* comes from

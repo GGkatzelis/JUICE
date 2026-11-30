@@ -4,6 +4,12 @@ One entry per release, newest first. The branch `main` always holds the latest r
 is on the branch `dev`. To update an installation, run `git pull` in the JUICE folder (and `pip install -e .`
 again if the entry says the dependencies changed).
 
+## On `dev`, not yet released
+
+- Partitioning: the wall capacity C_w can be held constant above a chosen C* (row *Wall capacity* of the
+  partitioning panel, `exp.partition_cw_cap` from code). Off by default, so existing experiments give the same
+  results. With the limit at 1e4 µg m⁻³, far less of the volatile compounds (an injected VOC) goes to the wall.
+
 ## 1.0 — 30 November 2026
 
 The first public release.

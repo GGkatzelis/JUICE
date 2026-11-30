@@ -238,6 +238,8 @@ def main(argv=None) -> int:
 
     sys.path.insert(0, HERE)
     from juice.core import scenario_prep as sp
+    if sys.platform == "win32" and hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")   # output sent to a file is cp1252 otherwise: '→' ended the run
     profile = sp.solver_from_toml(TOML, PROFILE)
     PROFILE_DESC = (f"{profile['solver_profile']} ({profile['solver_method']}, rtol {profile['rtol']:g}, "
                     f"{'warm continuation' if profile['perstep_warm'] else 'cold restart per ENZ row'}; "

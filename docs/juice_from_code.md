@@ -172,6 +172,7 @@ Gas–particle–wall partitioning (MCM with chosen compounds; GECKO-A bases bri
 exp.partitioning = True                 # off by default
 exp.volatility_method = "simpol"        # simpol | nannoolal | evaporation | li_evap | li2016 | donahue2011
 exp.partition_cstar_max = 1e7           # leave out species more volatile than this (ug m-3); 0 = all
+exp.partition_cw_cap = 1e4              # hold the wall capacity constant above this C* (ug m-3); 0 = no limit (default)
 exp.particles = "mono"                  # none (walls only) | mono | file
 exp.particle_d_nm, exp.particle_n_cm3 = 100, 1e4
 ```

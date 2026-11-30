@@ -424,6 +424,7 @@ _CHAMBER_LAYOUT = {
         ("partitioning", "MCM with precursors: True writes the gas-particle-wall partitioning of every closed-shell organic"),
         ("volatility_method", "C* for it: simpol | nannoolal | evaporation | li_evap | li2016 | donahue2011"),
         ("partition_cstar_max", "leave out species with C* above this (ug m-3); 0 = every species"),
+        ("partition_cw_cap", "wall capacity C_w held constant above this C* (ug m-3), e.g. 1e4; 0 = it rises with C*^0.6 without limit"),
         ("particles", "none (walls only) | mono (particle_d_nm, particle_n_cm3) | file (particle_file: a size distribution)"),
         ("", None),
         ("# Initial values: everything starts at initial_all molecules cm-3; initials are expressions inside CONST()",

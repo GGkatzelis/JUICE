@@ -161,3 +161,60 @@ def test_umansysprop_methods_agree_with_simpol_for_aliphatics():
     # EVAPORATION is not for aromatic rings (catechol about 4 orders above SIMPOL; F. Rohrer saw the same)
     cat = M("catechol", 6, 6, 2, 0, 110.1, "Oc1ccccc1O")
     assert math.log10(vol.cstar_evaporation(cat)) - math.log10(vol.cstar_simpol(cat)) > 3
+
+
+def test_wall_capacity_limit_is_an_option(tmp_path):
+    """The limit of the wall capacity (ExperimentSpec.partition_cw_cap): off unless asked for; with it the include
+    says so and the species above it get the capacity at the limit; the Chemistry step shows and carries it."""
+    from juice.core import particles as pt
+    from juice.importers.make_soa_condensation import wall_capacity
+    assert es.ExperimentSpec().partition_cw_cap == 0.0
+    plain = pt.read_soa_include(es.write_experiment(_exp("plain"), str(tmp_path / "plain"))["mechanism"]["partitioning"]["include"])
+    e = _exp("cap"); e.partition_cw_cap = 1e4
+    capped = pt.read_soa_include(es.write_experiment(e, str(tmp_path / "cap"))["mechanism"]["partitioning"]["include"])
+    assert plain["CW_CAP"] == 0.0 and capped["CW_CAP"] == 1e4 and len(plain["species"]) == len(capped["species"])
+    above = [(n, c, w) for n, c, w in capped["species"] if c > 1e4]
+    assert above and all(w == pytest.approx(wall_capacity(1e4), rel=1e-3) for _n, _c, w in above)
+    before = dict((n, w) for n, _c, w in plain["species"])
+    assert all(before[n] > 1.01 * w for n, _c, w in above)
+    assert all(before[n] == w for n, c, w in capped["species"] if c <= 1e4)
+    assert es.load_spec(es.save_spec(e, str(tmp_path / "cap.experiment.json"))).partition_cw_cap == 1e4
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PyQt6.QtWidgets import QApplication
+    from juice.gui import experiment_wizard as ew
+    from juice.core.scenario_prep import load_paths
+    app = QApplication.instance() or QApplication([])                # noqa: F841
+
+    class W:
+        include_dir, easy_root = load_paths("")["include_dir"], ""
+    page = ew.ChemistryPage(W()); page.set_from(_exp("off"))
+    p = page.partition
+    assert not p.cap_on.isChecked() and p.cap_value.text() == "10000" and "without an upper limit" in p.cap_info.text()
+    assert "min(" not in p.params.item(3, 2).text() and "no upper limit" in p.params.item(3, 3).text()
+    out = es.ExperimentSpec(name="y"); page.apply(out)
+    assert out.partition_cw_cap == 0.0
+    p.cap_on.setChecked(True); p.cap_value.setText("3e4"); p.cap_value.editingFinished.emit()
+    assert "min(C*, 30000)" in p.params.item(3, 2).text() and "above C* = 30000" in p.cap_info.text()
+    page.apply(out)
+    assert out.partition_cw_cap == 3e4
+    page.set_from(e)                                                  # an experiment saved with the limit
+    assert p.cap_on.isChecked() and float(p.cap_value.text()) == 1e4
+    page.close()
+
+
+@pytest.mark.slow
+def test_the_limit_keeps_volatile_products_off_the_wall(tmp_path):
+    from juice.core import particles as pt
+    runs = {}
+    for name, cap in (("nolimit", 0.0), ("limit", 1e4)):
+        e = _exp(name, particles="none"); e.partition_cw_cap = cap
+        run = juice.run(e, str(tmp_path / name), solver="fast", kv_pd=False, script=False)
+        inc = pt.read_soa_include(os.path.join(str(tmp_path / name), "chemistry", name + ".SOA.include"))
+        df = run.results().df
+        hi = [f"WALL_{n}" for n, c, _w in inc["species"] if c > 1e5 and f"WALL_{n}" in df.columns]
+        lo = [f"WALL_{n}" for n, c, _w in inc["species"] if c < 1e3 and f"WALL_{n}" in df.columns]
+        runs[name] = (float(df[hi].values[-1].sum()), float(df[lo].values[-1].sum()), len(hi))
+    assert runs["limit"][2] > 5
+    assert runs["limit"][0] < 0.5 * runs["nolimit"][0]                # the volatile products: far less on the wall
+    assert runs["limit"][1] == pytest.approx(runs["nolimit"][1], rel=0.05)   # the others: as before
