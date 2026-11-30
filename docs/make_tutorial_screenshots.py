@@ -159,13 +159,15 @@ def no_observations():
 no_observations()
 grab(v, "20_viewer_overview.png")
 tabs = v.right_tabs
+# Fixed file names: a tab added to the viewer must not rename the pictures the tutorial links to.
+NUMBER = {"Timeseries": 2, "Process Analysis": 3, "Reactivity": 4, "Budgets": 5, "Chemical Space": 6}
 for i in range(tabs.count()):
     label = tabs.tabText(i)
-    if label in ("Timeseries", "Process Analysis", "Reactivity", "Budgets", "Chemical Space"):
+    if label in NUMBER:
         tabs.setCurrentIndex(i); settle(20); no_observations()
         if label == "Process Analysis":
             v._update_budget("OH"); settle(20)        # the tutorial text: click OH
-        grab(v, f"2{i + 1}_viewer_{label.replace(' ', '_').lower()}.png")
+        grab(v, f"2{NUMBER[label]}_viewer_{label.replace(' ', '_').lower()}.png")
 v.close()
 
 # ── 3. the UV-lamp template, first step ──

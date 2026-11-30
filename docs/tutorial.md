@@ -36,11 +36,12 @@ and compares them with the files the original IDL workflow wrote; if it passes, 
 complete. The first solver run compiles the kinetics kernel (Numba) and takes 15–20 s longer than later
 runs — that is normal.
 
-Double-click the **JUICE** icon. The first question is *Chamber experiment* or *Field observations*;
-the chamber path then shows a small menu (new experiment, open one, new study, import a FACSIMILE
-experiment, look at results). Each choice opens its own window; click the icon again for another.
+Double-click the **JUICE** icon. The start window shows the logo with a circle for **Chambers** and one
+for **Field**, and stays open. The Chambers circle opens a small menu (new experiment, open one, new
+study, import a FACSIMILE experiment, look at results); the Field circle opens the menu of the field
+cases. Each choice opens its own window.
 
-![The first question](img/tutorial/00_first_choice.png)
+![The start window](img/tutorial/00_first_choice.png)
 
 ![The chamber menu](img/tutorial/01_start_menu.png)
 
@@ -57,7 +58,7 @@ is needed.
 
 ### Step 1 — Experiment
 
-1. *New experiment* from the menu, or `python -m juice.gui.juice_gui`.
+1. *Chambers* → *New experiment*, or `python -m juice.gui.juice_gui`.
 2. Under *Template (optional)* choose **VOC photo-oxidation at low NOx**. The template fills the chamber
    effects and three injection slots (H2O, VOC, O3) and leaves the rest to you.
 3. Name: `tutorial_isoprene`. Folder: anywhere you like — the experiment and everything it generates go
@@ -259,14 +260,15 @@ product you want to evaluate must not be held.
 
 ### 3.3 Walkthrough 1: a constrained site (`site_day`)
 
-1. JUICE icon → *Field observations* → *New field case*, or `python -m juice.gui.field_window`.
+1. JUICE icon → *Field* → *New field case*, or `python -m juice.gui.field_window`.
 2. Step 1, *Field case*: choose `site_day` under *Examples* and click **Load an example**. The case and
    its table are copied into your project folder; the copy is yours to change. The table has 49 rows
    over one day with `C_NO`, `C_NO2`, `C_O3`, `C_CO`, `C_C5H8` and `C_TOLUENE` held, and `O_HCHO` observed
    only.
-3. Kind of run: *Constrained site*, one spin-up day, a generic 6-h lifetime for everything that is
-   neither held nor explicitly deposited. The review panel shows the conditions the model will see and
-   counts the table: 49 rows over 24 h, six species held, one observed for comparison.
+3. Kind of run: *Constrained site*, one spin-up day. *The model at a glance* draws the case as one
+   picture: what enters the box and where each input is defined; a click on a card opens its step, and
+   the boxes under *Use in this case* switch single inputs of the table off without editing it. The
+   review panel counts the table: 49 rows over 24 h, six species held, one observed for comparison.
 
 ![Field case step with the site_day example](img/tutorial/40_field_step1_case.png)
 
@@ -280,7 +282,9 @@ product you want to evaluate must not be held.
 ![Held and observed species](img/tutorial/42_field_step3_emissions_constraints.png)
 
 6. Step 4, *Mixing and deposition*: no dilution (the held species carry the mixing), deposition
-   velocities for O3 and HNO3 if you want them.
+   velocities for O3 and HNO3 if you want them, and under *Species not held to the data* a generic
+   6-h lifetime for everything that is neither held nor explicitly deposited. The aerosol fields
+   are used only when gas–particle partitioning is switched on at the Chemistry step.
 
 ![Mixing and deposition](img/tutorial/43_field_step4_mixing.png)
 
@@ -294,7 +298,7 @@ product you want to evaluate must not be held.
 
 ```
 model vs observations (ppb): species  n  obs mean  model mean  bias  NMB  RMSE  R²
-  HCHO         49        4.6       5.58   0.978 +21.2%    3.22  0.45
+  HCHO         49        4.6       5.75    1.15 +24.9%    3.38  0.45
 ```
 
 In the viewer, put HCHO on a Timeseries panel: the model is the line, the measurement the dots. The
@@ -309,7 +313,7 @@ to missing HCHO loss, an overestimated source, or a lifetime that is too long. T
 
 - Rename `O_HCHO` to `C_HCHO` in the table and run again: HCHO is now held, and *Process Analysis* for
   OH shows what the constraint changes in the radical budget.
-- Change the generic lifetime on Step 1 from 6 h to 24 h and compare the HCHO overshoot.
+- Change the generic lifetime on Step 4 from 6 h to 24 h and compare the HCHO overshoot.
 
 ### 3.4 Walkthrough 2: a plume (`plume_ageing`)
 

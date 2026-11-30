@@ -63,7 +63,7 @@ are generated from it and can be opened from the review panel.
 
 ### Field observations
 ```powershell
-python -m juice.gui.field_window                     # or: JUICE icon → Field observations → New field case
+python -m juice.gui.field_window                     # or: JUICE icon → Field → New field case
 python -m juice.core.field_scenario case.field.json --run   # the same without the window
 ```
 The field path has the same five steps as the chamber window, with one input table in place of the
@@ -79,10 +79,12 @@ height h, kdil), photolysis columns (jNO2 …) and species columns `E_<species>`
 | Lagrangian air parcel | emissions E/(h·A), boundary-layer growth as dilution, background, deposition | does the inventory reproduce the site? NOx/VOC sensitivity |
 
 1. **Field case**: kind of run, name, folder, site, input table (a template is written on request); the
-   conditions the model will see.
+   case as one picture ("The model at a glance": what enters the box and where each input is defined), with
+   switches that leave single inputs of the table out of the run.
 2. **Chemistry**: the chamber window's chemistry step (MCM subset or an existing mechanism include set).
 3. **Emissions and constraints**: what the table emits or holds, against time.
-4. **Mixing and deposition**: dilution source, background, deposition velocities or lifetimes, initial values.
+4. **Mixing and deposition**: dilution source, background, deposition velocities or lifetimes, the ambient
+   aerosol for gas–particle partitioning, the lifetime of the species that are not held, initial values.
 5. **Run**: input files, solver, results viewer. The `O_` columns are written next to the run in the viewer's
    observation format and the log reports bias, NMB, RMSE and R² against them (`<name>_skill.csv`).
    "Many tables as a study…" runs the case with a folder of input tables (one per trajectory or day),
@@ -194,7 +196,8 @@ builder for every reference scene, the experiment-description goldens (scene_05 
 a description give the IDL-written files), the importers, the Python interface. *Regression* tests compare
 with a reference: scene_04 against FACSIMILE, the analytic scenes, a small experiment whose every result
 has a closed form in each solver profile, and the UV-lamp chamber. *Window* tests open the windows without
-a screen. They also run on GitHub for every push to `main`, with a table of the lines no test reached.
+a screen. On GitHub the quick part runs for every push to `main` and `dev`, and the whole suite every night with
+a table of the lines no test reached.
 
 ## Chambers other than SAPHIR
 
@@ -565,7 +568,8 @@ juice/                       the Python package
     facsimile_import.py      an experiment set up for FACSIMILE (.easy + ENZ) → experiment description
     saphir_wiki.py           a SAPHIR wiki action log → injections
   gui/
-    juice_start.py           start menu (the JUICE icon): opens one of the windows below
+    juice_hub.py             start window (the JUICE icon): a circle for Chambers and one for Field
+    juice_start.py           the menu behind each circle: opens one of the windows below
     juice_gui.py             experiment window; step pages in experiment_wizard.py, chamber_editor.py
     field_window.py          field observations window
     study_window.py          study window

@@ -40,8 +40,8 @@ file, `measured_inputs.read_enz`), checks that the regenerated EASY and ENZ equa
 the experiment is then edited and run like any other. A study (`study.py`) is the same pipeline
 repeated over a grid: it modifies the `ExperimentSpec`, never a generated file.
 
-Two more entries since November 2026. The start window asks *Chamber experiment* or *Field
-observations*: a field case (`field_window.py`, a `.field.json` through `field_spec.py`) enters at the
+Two more entries since November 2026. The start window (`juice_hub.py`) has a circle for
+*Chambers* and one for *Field*: a field case (`field_window.py`, a `.field.json` through `field_spec.py`) enters at the
 first box too, `field_scenario.py` writing its emissions, dilution, background and held species as EASY
 statements plus an ENZ, so the rest of the path — and FACSIMILE — is unchanged. And a GECKO-A generator
 folder enters through the Chemistry step: `gecko_import.py` files it as a base mechanism of kind `gecko`
