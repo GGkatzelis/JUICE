@@ -4,13 +4,16 @@ name: tests
 #   quick  every push and pull request: the suite without the tests marked slow (the long solver runs), on all
 #          cores of the runner.
 #   full   every night and on request (Actions tab -> tests -> Run workflow): the whole suite, with coverage.
+# Work between releases is on the branch dev and main changes only at a release (CHANGELOG.md), so the nightly run
+# tests dev: GitHub starts a scheduled run from main, and the checkout step below takes dev instead. A run started
+# by hand tests the branch chosen there.
 # A test that runs longer than its limit fails with a stack dump that names it, instead of the job being cancelled
 # without a word: every run from 15 to 25 Nov 2026 was cancelled at the old 30-minute job limit.
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   pull_request:
-    branches: [main]
+    branches: [main, dev]
   schedule:
     - cron: "17 2 * * *"
   workflow_dispatch:
@@ -44,6 +47,8 @@ jobs:
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event_name == 'schedule' && 'dev' || github.ref }}
       - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
