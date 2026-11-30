@@ -17,7 +17,8 @@ If the data cannot be made public, write to the authors instead (addresses in [C
 
 ## Propose a change
 
-1. Fork the repository, make a branch, and install the development tools: `pip install -e .[dev]`.
+1. Fork the repository, make a branch from `dev`, and install the development tools: `pip install -e .[dev]`.
+   The branch `main` holds the latest release and changes only at a release; work between releases is on `dev`.
 2. Make the change. For anything larger than a fix, open an issue first so we can agree on the approach;
    some long functions of the solver and the parsers are due to be split, and a large change there is best
    coordinated with us.
@@ -29,7 +30,8 @@ If the data cannot be made public, write to the authors instead (addresses in [C
    comparison with FACSIMILE, `python -m juice.tools.run_benchmark`, and say in the pull request that the
    numbers did not move (or why they should). Agreement with FACSIMILE on the SAPHIR reference scenes is
    what JUICE's results rest on.
-6. Open a pull request against `main` that says what changed and why.
+6. Open a pull request against `dev` that says what changed and why, and add a line to
+   [CHANGELOG.md](CHANGELOG.md) if users will notice the change.
 
 ## Chemistry and data
 

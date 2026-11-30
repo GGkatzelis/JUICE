@@ -29,6 +29,8 @@ python -m juice.core.experiment_spec --selftest    # quick check: "2/2 golden sp
 python -m juice.tools.make_shortcut                # the JUICE icon on the Desktop (Windows)
 ```
 
+To update later: `git pull` in the JUICE folder; what changed in each release is in [CHANGELOG.md](CHANGELOG.md).
+
 macOS / Linux: `source .venv/bin/activate`. Windows is the tested platform for the windows; the solver and
 the code interface are plain Python.
 
