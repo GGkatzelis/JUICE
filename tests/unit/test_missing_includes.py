@@ -44,3 +44,18 @@ def test_study_rebuilds_an_empty_chemistry_folder(tmp_path):
     assert fields["mechanism_stem"] != "gone" and os.path.isfile(os.path.join(chem, fields["mechanism_stem"] + ".mech"))
     chem2, fields2 = study._chemistry_for(st, str(tmp_path / "base.experiment.json"), e)  # complete now: reused
     assert fields2 == fields
+
+
+def test_the_project_folder_is_created_and_never_the_reference_scenes(tmp_path, monkeypatch):
+    """Until 1.0 the windows wrote new experiments into validation/IDL Input when runs/ did not exist, which is the
+    case after a fresh clone (F. Rohrer's remark 3 on v1.0)."""
+    import os
+    from juice.core import scenario_prep as sp
+    wanted = tmp_path / "not there yet" / "runs"
+    assert sp.project_root({"output_root": str(wanted), "easy_root": str(tmp_path / "scenes")}) == str(wanted)
+    assert wanted.is_dir() and not (tmp_path / "scenes").exists()
+    blocked = tmp_path / "a file"
+    blocked.write_text("")
+    monkeypatch.setattr(os.path, "expanduser", lambda p: str(tmp_path / "home") + p[1:])
+    assert sp.project_root({"output_root": str(blocked / "runs")}) == str(tmp_path / "home" / "JUICE runs")
+    assert (tmp_path / "home" / "JUICE runs").is_dir()

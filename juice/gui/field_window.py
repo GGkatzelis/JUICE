@@ -561,8 +561,9 @@ class FieldWindow(QMainWindow):
         super().__init__()
         self.toml, self.path, self.dirty, self._loading = toml, "", False, False
         paths = load_paths(toml)
-        self.include_dir, self.output_root = paths["include_dir"], paths["output_root"]
-        self.easy_root = self.output_root if os.path.isdir(self.output_root) else paths["easy_root"]
+        from juice.core.scenario_prep import project_root
+        self.include_dir, self.output_root = paths["include_dir"], project_root(paths)
+        self.easy_root = self.output_root               # created when missing: never the folder of the reference scenes
         self.setWindowIcon(theme.app_icon()); self.resize(1550, 920)
         self._timer = QTimer(self); self._timer.setSingleShot(True); self._timer.setInterval(400)
         self._timer.timeout.connect(self.refresh_all)

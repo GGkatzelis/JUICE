@@ -4,7 +4,7 @@ One entry per release, newest first. The branch `main` always holds the latest r
 is on the branch `dev`. To update an installation, run `git pull` in the JUICE folder (and `pip install -e .`
 again if the entry says the dependencies changed).
 
-## On `dev`, not yet released
+## 1.0.1 — 1 December 2026
 
 Found by F. Rohrer on his first use of 1.0:
 
@@ -19,6 +19,10 @@ Found by F. Rohrer on his first use of 1.0:
 - Import of a FACSIMILE experiment: a picked `.elog` is read as such, also when a `.easy` lies next to it.
 - `JUICE.bat` takes the first Python environment that has JUICE's packages and says so when there is none;
   before, an environment without PyQt6 gave no window and no message.
+- New experiments go to `runs/` in the JUICE folder, which is created when it is not there. After a fresh
+  clone they went into the folder of the reference scenes (`validation/IDL Input`).
+
+New:
 
 - Partitioning: the wall capacity C_w can be held constant above a chosen C* (row *Wall capacity* of the
   partitioning panel, `exp.partition_cw_cap` from code). Off by default, so existing experiments give the same

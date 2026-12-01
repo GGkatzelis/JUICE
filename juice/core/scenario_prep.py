@@ -53,6 +53,21 @@ def load_paths(toml_path: str) -> Dict[str, str]:
     return base
 
 
+def project_root(paths: Dict[str, str]) -> str:
+    """The folder new experiments go to: output_root of the settings, created when it is not there yet.  When it
+    cannot be created, a folder 'JUICE runs' in the user's home.  Never a folder of the JUICE repository other than
+    runs/: until 1.0 the windows took the folder of the reference scenes (validation/IDL Input) when runs/ did not
+    exist, which is the case after a fresh clone, so results landed among the reference experiments (F. Rohrer)."""
+    for folder in (paths.get("output_root") or os.path.join(HERE, "runs"),
+                   os.path.join(os.path.expanduser("~"), "JUICE runs")):
+        try:
+            os.makedirs(folder, exist_ok=True)
+            return folder
+        except OSError as e:
+            print(f"[scenario_prep] the project folder {folder} cannot be created: {e}")
+    return os.path.expanduser("~")
+
+
 def pick_toml(argv) -> str:
     """-t/--toml <file> from argv, else GG_GUI.toml, else settings.toml next to this file, else ''."""
     argv = list(argv)

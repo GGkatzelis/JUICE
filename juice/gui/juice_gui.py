@@ -813,8 +813,9 @@ class JuiceWindow(QMainWindow, ExperimentHost):
         super().__init__()
         self.toml_path = toml_path
         paths = load_paths(toml_path)
-        self.output_root = paths["output_root"]
-        self._init_host(paths["include_dir"], paths["output_root"] if os.path.isdir(paths["output_root"]) else paths["easy_root"])
+        from juice.core.scenario_prep import project_root
+        self.output_root = project_root(paths)          # created when missing: never the folder of the reference scenes
+        self._init_host(paths["include_dir"], self.output_root)
         self._enz_cache: Tuple[str, tuple] = ("", ())
         self.setWindowTitle("JUICE — Jülich Utility for Integrating Chemical Equations")
         self.resize(1550, 920)
