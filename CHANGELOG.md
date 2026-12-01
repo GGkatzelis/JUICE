@@ -4,6 +4,23 @@ One entry per release, newest first. The branch `main` always holds the latest r
 is on the branch `dev`. To update an installation, run `git pull` in the JUICE folder (and `pip install -e .`
 again if the entry says the dependencies changed).
 
+## On `dev`, not yet released
+
+After the Process Analysis bug of 1.0, every place where the viewer or a tool calculated something the run
+already knows was checked against two runs. Nothing else showed wrong numbers for an MCM run in SAPHIR; these
+places carried their own chemistry and now use the run's, or say that they cannot:
+
+- Overview, *Chamber sources and conditions*: the HONO and HCHO wall sources, dark HONO and the dilution are
+  the rates of the run. Before, SAPHIR's formulas were evaluated from the chamber settings, whatever the run
+  used. Without rate files the formulas are drawn dotted and marked as an estimate.
+- Chemical Space and Budgets: the volatility is that of the method the run partitioned with (SIMPOL by
+  default); the plot names the method. Before, always Li et al. (2016).
+- Studies: P(O3) and the regime indicator are computed with the MCM's rate constants. For RACM2, CRACMM and
+  GECKO-A runs they are now empty instead of a number that does not belong to the mechanism, and nothing is
+  assumed for a missing water or temperature column (before: 1 % water, 298 K).
+- Comparison tab: sorting by carbon or nitrogen number uses the species table, not the letters of the name.
+- Process Analysis of a species held to measurements: the net line is labelled as the net of the reactions.
+
 ## 1.0.1 — 1 December 2026
 
 Found by F. Rohrer on his first use of 1.0:

@@ -2021,8 +2021,10 @@ class ResultsViewer(QMainWindow):
 
         net = (sum(prod.values()) if prod else np.zeros(len(t))) \
             - (sum(dest.values()) if dest else np.zeros(len(t)))
+        cfg = (self.budget_engine.cfg or {}) if self.budget_engine is not None else {}
+        held = str(species).upper() in {str(k).upper() for k in (cfg.get('held_species') or {})}
         ax_ts.plot(t, net, color='black', linewidth=1.2, linestyle='--',
-                   label='Net dC/dt', zorder=5)
+                   label='Net of the reactions (not dC/dt: held to measurements)' if held else 'Net dC/dt', zorder=5)
         ax_ts.axhline(0, color='black', linewidth=0.6, alpha=0.4)
 
         # Shade the destruction region (below zero) with a light red tint.
@@ -3214,9 +3216,13 @@ class ResultsViewer(QMainWindow):
     # ── Sorting helpers ───────────────────────────────────────────────────────
     @staticmethod
     def _atom_count(sp, atom):
-        """Count occurrences of a given atom letter in a species name.
-        Handles C2, C12, C (=1), etc.  atom must be 'C' or 'N'."""
+        """Number of C or N atoms of a species: from the species table; for a name that is not in it, counted from
+        the name read as a formula (C2, C12, a lone C).  Until 1.0.1 always from the name, so APINENE had no
+        carbon and two nitrogens."""
         import re
+        e = MCM_DB.get(str(sp).upper()) if MCM_DB else None
+        if e is not None and getattr(e, "formula", ""):
+            return int(e.n_C if atom == 'C' else e.n_N)
         # Find atom followed by a digit (e.g. C2, N12) or atom at end/before
         # uppercase/non-alpha (e.g. lone C in CH3, N in NO2).
         total = 0
@@ -4066,7 +4072,7 @@ class ResultsViewer(QMainWindow):
         e = MCM_DB.get(name.upper())
         if e is None or e.n_C <= 0:
             return "VOC"
-        lc = self._cs_calc_logc_star(e.n_C, e.n_O, e.n_N)
+        lc = self._cs_logc(name, e)
         if not np.isfinite(lc):
             return "VOC"
         return "VOC" if lc > 6.5 else "IVOC" if lc > 2.5 else "SVOC" if lc > -0.5 else "LVOC" if lc > -4.5 else "ELVOC"
@@ -4282,6 +4288,57 @@ class ResultsViewer(QMainWindow):
     #     concentrations (OH, HO2, O3, RO2) are shown in a side panel instead.
     # ─────────────────────────────────────────────────────────────────────────
 
+    def _cs_run_volatility(self):
+        """(log10 C* of a species by the method the run partitioned with, or None; the method's name or '').
+        Until 1.0.1 the Chemical Space and Budgets tabs always drew Li et al. (2016), also for a run that
+        partitioned with another method, although the methods differ by orders of magnitude."""
+        if hasattr(self, "_cs_run_vol"):
+            return self._cs_run_vol
+        fn, label = (lambda _name, _entry: None), ""
+        try:
+            from juice.gui import experiment_plots as _ep
+            from juice.core import experiment_spec as _es
+            from juice.chemistry import volatility as _vol
+            spec = _ep.spec_for_run(self.csv_path) if getattr(self, "csv_path", "") else None
+            kind = _es.partitioning_kind(spec) if spec is not None else ""
+            if kind == "computed":
+                mid = spec.volatility_method
+                label = _vol.method(mid).label
+
+                def fn(name, e, _mid=mid):
+                    try:
+                        mass = float(getattr(e, "mass", 0.0) or 0.0) or (12.011 * e.n_C + 1.008 * e.n_H + 15.999 * e.n_O + 14.007 * e.n_N)
+                        smiles = getattr(e, "smiles", "") or ""
+                        return float(np.log10(_vol.cstar(_mid, _vol.Molecule(name.upper(), e.n_C, e.n_H, e.n_O, e.n_N, mass, "" if smiles == "-" else smiles))))
+                    except Exception:
+                        return None
+            elif kind == "gecko":
+                from juice.core.particles import read_soa_include
+                from juice.chemistry import mechanism_registry as _mreg
+                table = {n.upper(): float(np.log10(c)) for n, c, _w in read_soa_include(_mreg.base(spec.base_mechanism).path("soa"))["species"] if c > 0}
+                label = "the C* of the GECKO-A base (Nannoolal et al., 2008)"
+                fn = lambda name, _e, _t=table: _t.get(name.upper())
+        except Exception as e:
+            print(f"[viewer] the run's volatility method is not used: {e}")
+        self._cs_run_vol = (fn, label)
+        self._cs_vol_count = [0, 0]                       # species by the run's method, species by Li et al.
+        return self._cs_run_vol
+
+    def _cs_logc(self, name, entry):
+        """log10 C* of a species: by the method of the run's partitioning where the run has one and the method covers
+        the species, else Li et al. (2016) from the formula (_cs_volatility_text says which was used)."""
+        fn, _label = self._cs_run_volatility()
+        v = fn(name, entry)
+        self._cs_vol_count[0 if v is not None else 1] += 1
+        return v if v is not None else self._cs_calc_logc_star(entry.n_C, entry.n_O, entry.n_N)
+
+    def _cs_volatility_text(self):
+        _fn, label = self._cs_run_volatility()
+        li = "Li et al., ACP 16, 3327 (2016)"
+        if not label:
+            return f"C*: {li}"
+        return f"C*: {label}, as in the run's partitioning; {li} for the species that method does not cover"
+
     def _cs_calc_logc_star(self, nC, nO, nN, nS=0):
         """Li et al. 2016 LogC* parameterization (µg/m³ at 300 K).
         Choses coefficient set based on which heteroatoms are present."""
@@ -4357,7 +4414,7 @@ class ResultsViewer(QMainWindow):
                 'nC':      entry.n_C, 'nH': entry.n_H, 'nO': entry.n_O, 'nN': entry.n_N,
                 'mass':    entry.mass,
                 'class':   self._cs_classify(entry.n_C, entry.n_H, entry.n_O, entry.n_N),
-                'logc':    self._cs_calc_logc_star(entry.n_C, entry.n_O, entry.n_N),
+                'logc':    self._cs_logc(col, entry),
                 'osc':     self._cs_calc_osc(entry.n_C, entry.n_H, entry.n_O),
                 'is_radical': is_radical,
             })
@@ -4847,8 +4904,8 @@ class ResultsViewer(QMainWindow):
                       framealpha=0.85).set_draggable(True)
 
         ax.grid(True, ls='--', alpha=0.3)
-        ax.text(0.01, -0.14, "Li et al., ACP 16, 3327 (2016) · Kroll et al., Nat. Chem. 3, 133 (2011)",
-                transform=ax.transAxes, fontsize=10, color='#666', style='italic')
+        ax.text(0.01, -0.14, self._cs_volatility_text() + " · OSc: Kroll et al., Nat. Chem. 3, 133 (2011)",
+                transform=ax.transAxes, fontsize=9, color='#666', style='italic', wrap=True)
 
         self._cs_vbs_fig.subplots_adjust(left=0.10, right=0.96, top=0.90, bottom=0.14)
         self._cs_vbs_canvas.draw()

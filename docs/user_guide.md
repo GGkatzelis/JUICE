@@ -160,7 +160,15 @@ line that says so. In Process Analysis the bars on the right are the mean of the
 left: zoom the left panel, or type the window into *mean from … to …*; *whole run* sets it back. The first
 output time is in no mean and is not drawn: it is the starting state, not one the chemistry has reached. A
 species that stands on both sides of a reaction (`ROOH + OH --> … + OH`) is counted as produced and as
-consumed, as in the run's `.pd` file.
+consumed, as in the run's `.pd` file. For a species held to measurements the dashed line is the net of the
+reactions, not its change: the measurement supplies the rest.
+
+The same rule holds elsewhere in the viewer. The *Chamber sources* panel of the Overview shows the turnover of
+the run's own source reactions (dotted lines marked "estimate" are SAPHIR's formulas from the chamber settings,
+drawn only when a run has no rate files). The Chemical Space and Budgets tabs take the volatility from the
+method the run partitioned with and name it under the plot; a run without partitioning is drawn with Li et al.
+(2016). In a study, P(O3) and the regime indicator are computed with the MCM's rate constants and are left
+empty for RACM2, CRACMM and GECKO-A runs.
 
 The **Pathways** tab draws the reaction chains that formed a species, back to the injected compounds:
 double-click a species in the list on the left (or a box in the drawing) to trace it. Each box shows the

@@ -100,3 +100,19 @@ def test_a_run_without_its_rates_says_so_in_the_three_tabs(exact_small_run, tmp_
             assert "were not written" in text and "Also write the reaction rates" in text
     finally:
         v.close()
+
+
+def test_net_line_of_a_species_held_to_measurements_says_so(viewer):
+    viewer.right_tabs.setCurrentIndex(viewer._tab("Process Analysis"))
+    viewer._pa_whole_run()
+
+    def net_label():
+        return [l for l in viewer.pa_fig.axes[0].get_legend_handles_labels()[1] if l.startswith("Net")][0]
+    viewer._update_budget("A")
+    assert net_label() == "Net dC/dt"
+    viewer.budget_engine.cfg["held_species"] = {"A": "C_A*1e-9*M"}
+    try:
+        viewer._update_budget("A")
+        assert net_label() == "Net of the reactions (not dC/dt: held to measurements)"
+    finally:
+        viewer.budget_engine.cfg["held_species"] = {}

@@ -1300,6 +1300,8 @@ class StudyWindow(QMainWindow):
         i_nox = S.nox_axis(self._xy_axes(st))
         if i_nox < 0:
             return "regimes: no axis varies NOx"
+        if not np.any(np.isfinite(po3)):
+            return "regimes: P(O3) is computed with the MCM's rate constants and is not available for this mechanism"
         if np.nanmax(po3) <= 0:
             return "regimes: no ozone production at this time (dark or no NO)"
         rows = [{a1: xi, a2: yi, "po3": pi} for xi, yi, pi in zip(x, y, po3)]

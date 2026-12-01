@@ -114,6 +114,33 @@ def chamber_sources(spec: ExperimentSpec, cols: Dict[str, np.ndarray], n: int) -
     return out
 
 
+def chamber_sources_of_run(spec: ExperimentSpec, rates, M: np.ndarray) -> Dict[str, np.ndarray]:
+    """The same three sources [ppb/h] as the run had them: the turnover of the experiment's own source reactions,
+    read from the rate files of the run (run_rates.RunRates).  A source whose reaction is not among the run's
+    reactions is left out.  chamber_sources() above evaluates SAPHIR's formulas from the chamber settings: right for
+    planning an experiment, but not what a run with other source reactions had."""
+    from juice.core.run_rates import parse_side
+    ch = spec.chamber
+
+    def names(text):
+        return sorted(n for _c, n in parse_side((text or "").replace("+", " + ")))
+    wanted = {}
+    if ch.hono:
+        wanted["HONO wall source"] = (names(ch.hono_lhs), names(ch.hono_rhs))
+    if ch.hcho:
+        wanted["HCHO wall source"] = (names(ch.hcho_lhs), names(ch.hcho_rhs))
+    if ch.dark_hono:
+        wanted["dark HONO"] = (["H2O"], names(ch.dark_hono_rhs))
+    to_ppb_h = 1e9 * 3600.0 / np.asarray(M, dtype=float)
+    out: Dict[str, np.ndarray] = {}
+    for key, (lhs, rhs) in wanted.items():
+        hits = [r.index for r in rates.reactions
+                if sorted(n for _c, n in r.reactants) == lhs and sorted(n for _c, n in r.products) == rhs]
+        if hits:
+            out[key] = sum(rates.turnover(i) for i in hits) * to_ppb_h
+    return out
+
+
 def archive_day(archive_root: str, date: str) -> str:
     try:
         y, m, d = date.split("-")

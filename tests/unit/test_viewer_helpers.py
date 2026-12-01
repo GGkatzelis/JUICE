@@ -112,3 +112,82 @@ def test_no_code_uses_functions_that_current_matplotlib_removed():
     users = [str(p.relative_to(root)) for p in root.rglob("*.py") if "get_cmap(" in p.read_text(encoding="utf-8")]
     assert users == []
     assert rv._colormap("tab20")(0) == pytest.approx((0.12156862745098039, 0.4666666666666667, 0.7058823529411765, 1.0))
+
+
+# ── what the viewer no longer calculates on its own (audit of 1 Dec 2026) ────────────────────────────────────────
+
+def test_chamber_sources_of_the_overview_are_the_runs_own():
+    """Until 1.0.1 the Overview always evaluated SAPHIR's source formulas from the chamber settings; a run whose
+    source reactions are others (an imported FACSIMILE experiment) was shown with the standard ones."""
+    import numpy as np
+    import juice
+    from juice.core import run_rates as rr
+    from juice.gui import experiment_plots as ep
+
+    def reaction(i, lhs, rhs):
+        a, b = rr.parse_side(lhs), rr.parse_side(rhs)
+        return rr.RunReaction(i, f"R{i:05d}", a, b, "K", rr.reaction_label(a, b))
+    reactions = [reaction(0, "SHONO + HV", "HONO + XNOY"), reaction(1, "QSHCHO + HV", "HCHO"),
+                 reaction(2, "H2O", "HONO + XNOY"), reaction(3, "OH + NO2", "HNO3")]
+    v = np.array([[1e5, 2e5, 3e3, 9e9], [2e5, 4e5, 6e3, 9e9]], dtype=np.float32)
+    rates = rr.RunRates(np.array([0.0, 60.0]), v, v, reactions)
+    M = np.array([2.5e19, 2.5e19])
+    spec = juice.new_experiment("x", "SAPHIR")
+    out = ep.chamber_sources_of_run(spec, rates, M)
+    f = 1e9 * 3600.0 / 2.5e19
+    assert out["HONO wall source"] == pytest.approx([1e5 * f, 2e5 * f]) and out["HCHO wall source"] == pytest.approx([2e5 * f, 4e5 * f])
+    assert out["dark HONO"] == pytest.approx([3e3 * f, 6e3 * f])
+    spec.chamber.hono_lhs, spec.chamber.hcho = "WALLX+HV", False             # another source reaction; one switched off
+    out = ep.chamber_sources_of_run(spec, rates, M)
+    assert sorted(out) == ["dark HONO"]                                       # no reaction of that name in the run: left out
+
+
+class _Volatility:
+    """The volatility part of the viewer without its window."""
+    _cs_run_volatility = rv.ResultsViewer._cs_run_volatility
+    _cs_logc = rv.ResultsViewer._cs_logc
+    _cs_volatility_text = rv.ResultsViewer._cs_volatility_text
+    _cs_calc_logc_star = rv.ResultsViewer._cs_calc_logc_star
+
+    def __init__(self, csv_path):
+        self.csv_path = csv_path
+
+
+def test_volatility_shown_is_the_method_the_run_partitioned_with(tmp_path):
+    """Until 1.0.1 the Chemical Space and Budgets tabs always drew Li et al. (2016), also for a run that had
+    partitioned with SIMPOL; the two differ by orders of magnitude for many species."""
+    import math
+    import juice
+    from juice.chemistry import volatility as vol
+    from juice.chemistry.species_db import load_species_db
+    from juice.core import experiment_spec as es
+    db = load_species_db()
+    pinic = db["PINIC"]
+    # the viewer's own Li et al. formula is the one of the partitioning module
+    for name in ("PINIC", "APINENE", "PAN"):
+        e = db[name]
+        li = vol.cstar_li(vol.Molecule(name, e.n_C, e.n_H, e.n_O, e.n_N, float(e.mass)))
+        assert _Volatility("")._cs_calc_logc_star(e.n_C, e.n_O, e.n_N) == pytest.approx(math.log10(li), abs=1e-9), name
+    plain = _Volatility(str(tmp_path / "none.cs"))                              # no experiment description: Li et al.
+    assert plain._cs_logc("PINIC", pinic) == pytest.approx(plain._cs_calc_logc_star(pinic.n_C, pinic.n_O, pinic.n_N))
+    assert plain._cs_volatility_text() == "C*: Li et al., ACP 16, 3327 (2016)"
+    e = juice.new_experiment("part", "SAPHIR")
+    e.precursors, e.partitioning, e.volatility_method = ["APINENE"], True, "simpol"
+    (tmp_path / "part").mkdir()
+    es.save_spec(e, str(tmp_path / "part" / "part.experiment.json"))
+    run = _Volatility(str(tmp_path / "part" / "part.cs"))
+    simpol = math.log10(vol.cstar_simpol(vol.Molecule("PINIC", pinic.n_C, pinic.n_H, pinic.n_O, pinic.n_N, float(pinic.mass), pinic.smiles)))
+    assert run._cs_logc("PINIC", pinic) == pytest.approx(simpol)
+    assert abs(simpol - plain._cs_logc("PINIC", pinic)) > 0.3                    # the methods differ
+    assert "SIMPOL" in run._cs_volatility_text() and "as in the run's partitioning" in run._cs_volatility_text()
+    e.partitioning = False                                                      # the same experiment without partitioning
+    es.save_spec(e, str(tmp_path / "part" / "part.experiment.json"))
+    assert _Volatility(str(tmp_path / "part" / "part.cs"))._cs_volatility_text() == "C*: Li et al., ACP 16, 3327 (2016)"
+
+
+def test_carbon_and_nitrogen_numbers_come_from_the_species_table():
+    """Until 1.0.1 they were counted from the letters of the name: APINENE had no carbon and two nitrogens."""
+    count = rv.ResultsViewer._atom_count
+    assert (count("APINENE", "C"), count("APINENE", "N")) == (10, 0)
+    assert (count("PAN", "C"), count("PAN", "N")) == (2, 1)
+    assert (count("C12H26X", "C"), count("XQN", "N")) == (12, 1)          # not in the table: the name as a formula

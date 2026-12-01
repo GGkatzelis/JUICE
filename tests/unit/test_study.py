@@ -514,3 +514,33 @@ def test_axis_descriptions_for_the_plots(tmp_path):
     assert describe(Axis("rate_factor", "A --> B"))[0] == "k(A --> B) × factor (1 = MCM)"
     assert describe(Axis("injection_scale", "voc")) == ("injections voc × factor (1 = as in the experiment)", 0.0, "× factor")
     assert describe(Axis("initial", "NO", also=[["initial", "NO2"]]))[0].endswith("— together with initial NO2")
+
+
+# ── metrics with built-in chemistry (audit of 1 Dec 2026) ────────────────────────────────────────────────────────
+
+def test_metrics_with_mcm_rate_constants_are_empty_for_other_mechanisms_and_assume_nothing(monkeypatch):
+    """P(O3) and the regime indicator use the MCM's rate constants.  Until 1.0.1 they were shown for every
+    mechanism, the water of the regime indicator was taken as 1 % of the air when the run had no H2O column, and
+    the temperature as 298 K when it had no T column."""
+    full = series(HO2=[1e8] * 4, NO=[PPB] * 4, RO2=[1e8] * 4, OH=[1e6] * 4, NO2=[PPB] * 4, H2O=[1e17] * 4)
+    assert derived("po3_mean_lit", full) > 0 and derived("regime", full) > 0
+    no_water = {k: v for k, v in full.items() if k != "H2O"}
+    assert math.isnan(derived("regime", no_water)) and derived("po3_mean_lit", no_water) > 0
+    no_t = {k: v for k, v in full.items() if k != "T"}
+    assert math.isnan(derived("po3_mean_lit", no_t)) and math.isnan(derived("regime", no_t))
+    assert derived("oh_exposure", no_t) > 0 and derived("ho2_ro2", no_t) > 0          # these need no rate constant
+    monkeypatch.setattr(sd, "mcm_rate_constants_apply", lambda _cs: False)             # a RACM2 / CRACMM / GECKO-A run
+    for key in ("po3_mean_lit", "po3_lit_int", "regime"):
+        assert math.isnan(derived(key, full))
+    assert derived("ho2_ro2", full) == pytest.approx(1.0)
+
+
+def test_which_runs_have_mcm_chemistry(tmp_path):
+    import juice
+    from juice.core import experiment_spec as es
+    assert sd.mcm_rate_constants_apply(str(tmp_path / "nothing.cs")) is True           # no description: a FACSIMILE scene
+    for name, base, expected in (("m", "MCM_v3.3.1", True), ("r", "RACM2", False), ("g", "GECKOA_ethanol", False)):
+        e = juice.new_experiment(name, "SAPHIR"); e.base_mechanism = base
+        os.makedirs(tmp_path / name, exist_ok=True)
+        es.save_spec(e, str(tmp_path / name / f"{name}.experiment.json"))
+        assert sd.mcm_rate_constants_apply(str(tmp_path / name / f"{name}.cs")) is expected, base

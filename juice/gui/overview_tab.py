@@ -630,12 +630,33 @@ class OverviewTab(QWidget):
             panel.finish(""); return
         hours = (grid + ep.ENZ_EPOCH_UNIX - self.v._midnight_unix) / 3600.0
         src = ep.chamber_sources(self.spec, cols, len(hours))
+        # The sources as the run had them: the turnover of its own source reactions (until 1.0.1 always SAPHIR's
+        # formulas, evaluated here from the chamber settings; right only while the run uses exactly those).
+        df = self.v.df
+        run_hours = df.index.values.astype(float)
+        engine = getattr(self.v, "budget_engine", None)
+        of_run = {}
+        if engine is not None and getattr(engine, "_ready", False) and len(engine.rates.time_s) == len(df):
+            m_col = next((c for c in df.columns if str(c).upper() == "M"), None)
+            if m_col is not None:
+                of_run = ep.chamber_sources_of_run(self.spec, engine.rates, df[m_col].to_numpy(dtype=float))
         colors = iter(MODEL_COLORS)
+        estimate = False
         for name in ("HONO wall source", "HCHO wall source", "dark HONO"):
-            if name in src:
-                ax.plot(hours, src[name], color=next(colors), lw=1.2, label=name + " [ppb/h]")
-        if "dilution" in src:
-            panel.ax2 = ax.twinx(); panel.ax2.plot(hours, src["dilution"], color="#2e9e4f", lw=1, ls="--", label="dilution [%/h]")
+            if name in of_run:
+                ax.plot(run_hours[1:], of_run[name][1:], color=next(colors), lw=1.2, label=name + " [ppb/h]")
+            elif name in src:
+                estimate = True
+                ax.plot(hours, src[name], color=next(colors), lw=1.2, ls=":", label=name + " [ppb/h], estimate")
+        if estimate:
+            ax.text(0.01, 0.98, "dotted: SAPHIR's formula from the chamber settings, not the rates of the run" +
+                    ("" if of_run else " (no rate files)"), transform=ax.transAxes, va="top", fontsize=7, color="#888")
+        dil_col = next((c for c in df.columns if str(c).upper() == "DILUTE"), None)
+        if dil_col is not None:                           # the dilution rate the run used [1/s] -> %/h
+            panel.ax2 = ax.twinx()
+            panel.ax2.plot(run_hours, df[dil_col].to_numpy(dtype=float) * 3600.0 * 100.0, color="#2e9e4f", lw=1, ls="--", label="dilution [%/h]")
+        elif "dilution" in src:
+            panel.ax2 = ax.twinx(); panel.ax2.plot(hours, src["dilution"], color="#2e9e4f", lw=1, ls="--", label="dilution [%/h], estimate")
         if "jNO2" in obs:
             h, v, lab, _k = obs["jNO2"]
             axj = panel.ax2 or ax.twinx(); panel.ax2 = axj

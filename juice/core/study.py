@@ -762,10 +762,10 @@ FOCUS: Dict[str, Tuple[str, List[str]]] = {
     "voc":      ("VOC oxidation", ["voc_consumed", "oh_exposure", "oh_mean_lit", "hcho_max", "h2o2_max"]),
 }
 METRIC_HELP: Dict[str, str] = {
-    "po3_mean_lit": "gross ozone production k(HO2+NO)[HO2][NO] + k(RO2+NO)[RO2][NO] (MCM: 3.45e-12·e^(270/T), KRO2NO 2.7e-12·e^(360/T)), mean while lit",
+    "po3_mean_lit": "gross ozone production k(HO2+NO)[HO2][NO] + k(RO2+NO)[RO2][NO] (MCM: 3.45e-12·e^(270/T), KRO2NO 2.7e-12·e^(360/T)), mean while lit; MCM runs only (empty for RACM2, CRACMM and GECKO-A, whose rate constants are others)",
     "po3_lit_int": "the same production rate integrated over the lit period — the ozone made, before its losses",
     "ope": "Ox (O3+NO2) gained per NOx turned into products while lit; NOz = all nitrogen species except NO and NO2 (HONO, HNO3, N2O5, PANs, organic nitrates, particulate nitrate), counted by their N atoms",
-    "regime": "radical loss via peroxides vs via nitric acid: P(H2O2) = k(HO2+HO2)[HO2]², P(HNO3) = KMT08[OH][NO2], ratio of their lit-period integrals; high = NOx-limited, low = VOC-limited, transition typically ~0.3–0.5",
+    "regime": "radical loss via peroxides vs via nitric acid: P(H2O2) = k(HO2+HO2)[HO2]², P(HNO3) = KMT08[OH][NO2], ratio of their lit-period integrals; high = NOx-limited, low = VOC-limited, transition typically ~0.3–0.5; MCM runs only (empty for RACM2, CRACMM and GECKO-A)",
     "ho2_ro2": "mean HO2 / mean RO2 while lit (RO2 = the mechanism's RO2 sum)",
     "oh_exposure": "∫ OH dt over the whole run",
     "voc_consumed": "1 − Σ precursors at the end / Σ precursors at their maximum (the experiment's chosen compounds)",
@@ -1122,6 +1122,23 @@ def _precursors_for(cs_path: str) -> List[str]:
         return []
 
 
+def mcm_rate_constants_apply(cs_path: str) -> bool:
+    """P(O3) and the regime indicator are computed with the MCM's rate constants (HO2 + NO, KRO2NO, KMT06, KMT08)
+    and the MCM's RO2 sum.  True when the run's chemistry is the MCM (or its experiment description is not found:
+    the FACSIMILE scenes are MCM); False for a lumped mechanism (RACM2, CRACMM) or a GECKO-A base, whose rate
+    constants and peroxy radicals are others.  Until 1.0.1 the numbers were shown for every mechanism."""
+    try:
+        from juice.gui.experiment_plots import spec_for_run
+        from juice.core.experiment_spec import is_gecko_base
+        from juice.chemistry import mechanism_registry as mreg
+        spec = spec_for_run(cs_path)
+        if spec is None or not spec.base_mechanism:
+            return True
+        return not (mreg.is_lumped(spec.base_mechanism) or is_gecko_base(spec.base_mechanism))
+    except Exception:
+        return True
+
+
 def _kmt08(T: np.ndarray, M: np.ndarray) -> np.ndarray:
     """OH + NO2 (+M) → HNO3, MCM v3.3.1 KMT08."""
     k0 = 3.2e-30 * M * (T / 300.0) ** -4.5; ki = 3.0e-11; fc = 0.41
@@ -1133,7 +1150,7 @@ def _kmt08(T: np.ndarray, M: np.ndarray) -> np.ndarray:
 def _derived(key: str, t: np.ndarray, d: Dict[str, np.ndarray], lit: np.ndarray, M: Optional[np.ndarray], cs_path: str) -> float:
     """Production rates, efficiency, regime indicator, exposure, VOC consumption (see METRIC_HELP)."""
     g = lambda n: np.asarray(d[n], dtype=float) if n in d else None
-    T = g("T") if g("T") is not None else np.full(len(t), 298.0)
+    T = g("T")                                        # no built-in temperature: without the column, no rate constants
     dt = np.diff(t, prepend=t[0])
     if key == "oh_exposure":
         return float(np.nansum(g("OH") * dt)) if g("OH") is not None else float("nan")
@@ -1148,18 +1165,21 @@ def _derived(key: str, t: np.ndarray, d: Dict[str, np.ndarray], lit: np.ndarray,
     ho2, ro2, no, oh, no2 = g("HO2"), g("RO2"), g("NO"), g("OH"), g("NO2")
     if key == "ho2_ro2":
         return float(np.nanmean(ho2[lit]) / np.nanmean(ro2[lit])) if ho2 is not None and ro2 is not None and np.nanmean(ro2[lit]) > 0 else float("nan")
+    if key in ("po3_mean_lit", "po3_lit_int", "regime") and (T is None or not mcm_rate_constants_apply(cs_path)):
+        return float("nan")                           # the constants below are the MCM's; nothing is assumed
     if key in ("po3_mean_lit", "po3_lit_int"):
         if ho2 is None or no is None:
             return float("nan")
+        # no RO2 column: a run without organic chemistry, where HO2 + NO is all there is
         p = 3.45e-12 * np.exp(270.0 / T) * ho2 * no + (2.7e-12 * np.exp(360.0 / T) * ro2 * no if ro2 is not None else 0.0)
         p_ppb_s = p / M * 1e9
         if key == "po3_mean_lit":
             return float(np.nanmean(p_ppb_s[lit]) * 3600.0)
         return float(np.nansum((p_ppb_s * dt)[lit]))
     if key == "regime":
-        if ho2 is None or oh is None or no2 is None:
+        h2o = g("H2O")
+        if ho2 is None or oh is None or no2 is None or h2o is None:
             return float("nan")
-        h2o = g("H2O") if g("H2O") is not None else 0.01 * M
         kmt06 = 1 + 1.40e-21 * np.exp(2200.0 / T) * h2o
         k_ho2 = 2.20e-13 * kmt06 * np.exp(600.0 / T) + 1.90e-33 * M * kmt06 * np.exp(980.0 / T)
         p_h2o2 = np.nansum((k_ho2 * ho2 ** 2 * dt)[lit]); p_hno3 = np.nansum((_kmt08(T, M) * oh * no2 * dt)[lit])
@@ -1341,18 +1361,21 @@ def time_series(st: Study, plans: List[RunPlan], step_min: float = 5.0, progress
             grid = np.arange(t[0], t[-1] + 1, step_min * 60.0)
             hv = np.interp(grid, t, np.asarray(d.get("HV", np.zeros(len(t))), float))
         on = lambda a: np.interp(grid, t, np.asarray(a, float))
-        M = on(d["M"]); T = on(d["T"]) if "T" in d else np.full(len(grid), 298.0)
+        M = on(d["M"]); T = on(d["T"]) if "T" in d else np.full(len(grid), np.nan)
+        mcm = mcm_rate_constants_apply(p.cs_path)         # P(O3) and the regime use the MCM's rate constants
         ppb = lambda n: on(d[n]) / M * 1e9 if n in d else np.full(len(grid), np.nan)
         raw = lambda n: on(d[n]) if n in d else np.full(len(grid), np.nan)
         o3, no, no2, oh, ho2, ro2 = ppb("O3"), ppb("NO"), ppb("NO2"), raw("OH"), raw("HO2"), raw("RO2")
         no_c = raw("NO")
         po3 = (3.45e-12 * np.exp(270.0 / T) * ho2 * no_c + 2.7e-12 * np.exp(360.0 / T) * ro2 * no_c) / M * 1e9 * 3600.0
-        h2o = raw("H2O") if "H2O" in d else 0.01 * M
+        h2o = raw("H2O")
         kmt06 = 1 + 1.40e-21 * np.exp(2200.0 / T) * h2o
         p_h2o2 = (2.20e-13 * kmt06 * np.exp(600.0 / T) + 1.90e-33 * M * kmt06 * np.exp(980.0 / T)) * ho2 ** 2
         p_hno3 = _kmt08(T, M) * oh * raw("NO2")
         with np.errstate(divide="ignore", invalid="ignore"):
             regime = np.where(p_hno3 > 0, p_h2o2 / p_hno3, np.nan)
+        if not mcm:
+            po3 = np.full(len(grid), np.nan); regime = np.full(len(grid), np.nan)
         for k, v in (("O3", o3), ("Ox", o3 + no2), ("NO", no), ("NO2", no2), ("NOx", no + no2), ("OH", oh), ("HO2", ho2),
                      ("RO2", ro2), ("PO3", po3), ("REGIME", regime)):
             series[k].append(v)
