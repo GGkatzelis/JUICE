@@ -56,7 +56,8 @@ def mask_paths(w):
         t = e.text()
         if not t or "\n" in t or "<" in t or len(t) > 400:
             continue
-        n = os.path.normcase(os.path.abspath(t)) if (":" in t[:3] or t.startswith(("/", "\\"))) else ""
+        is_path = (len(t) > 2 and t[0].isalpha() and t[1] == ":" and t[2] in "\\/") or t.startswith(("/", "\\"))
+        n = os.path.normcase(os.path.abspath(t)) if is_path else ""    # a time such as 07:01 is not a path
         if not n or not (n.startswith(home) or n.startswith(work) or os.sep + "users" + os.sep in n):
             continue
         tail = os.path.relpath(n, work) if n.startswith(work) else "."

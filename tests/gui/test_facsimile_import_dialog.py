@@ -174,3 +174,23 @@ def test_elog_rebuilt_in_a_temporary_folder_when_its_own_cannot_be_written(tmp_p
     monkeypatch.setattr(eg, "split_elog", lambda *a: (_ for _ in ()).throw(PermissionError("no")))
     with pytest.raises(PermissionError, match="no folder to write"):
         fi.easy_from_elog(os.path.join(IDL, "scene_04", "scene_04.elog"))
+
+
+def test_the_picked_file_is_the_file_that_is_read(dialog, tmp_path):
+    """Until 30 Nov 2026 a picked .elog was replaced by the .easy next to it without a word: the include files were
+    then searched in folders although the elog holds them all, and the chemistry could differ from what FACSIMILE
+    ran (F. Rohrer's remark 2 on v1.0)."""
+    folder = tmp_path / "both"
+    folder.mkdir()
+    for ext in (".elog", ".easy", ".enz", ".fac"):
+        shutil.copy(os.path.join(IDL, "scene_04", "scene_04" + ext), folder / ("scene_04" + ext))
+    d = dialog(str(folder / "scene_04.elog"))
+    assert d.easy_path == str(folder / "scene_04.from_elog" / "scene_04.easy")
+    found = d.found.text()
+    assert found.startswith("read: scene_04.elog, rebuilt with its") and "scene_04.easy next to it is not used" in found
+    d.include_dir = str(tmp_path)                                 # no include folder anywhere: the elog needs none
+    d.read()
+    assert _ok(d).isEnabled() and "include file(s) not found" not in d.report.toPlainText()
+    d2 = dialog(str(folder / "scene_04.easy"))
+    assert d2.easy_path == str(folder / "scene_04.easy") and d2.found.text().startswith("read: scene_04.easy; its include files")
+    assert "needs no include folders" in d2.file.placeholderText()

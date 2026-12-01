@@ -6,6 +6,20 @@ again if the entry says the dependencies changed).
 
 ## On `dev`, not yet released
 
+Found by F. Rohrer on his first use of 1.0:
+
+- **Process Analysis, Reactivity and Pathways showed wrong rates** for every reaction whose rate depends on
+  water or on the dilution, and for O1D. The viewer calculated the rates a second time and read ENZ inputs
+  from the wrong column (in the tutorial's isoprene run 648 of 2576 reactions: dilution at 55 % of its size,
+  the reactions with water many orders of magnitude too large). The results of the runs (`.cs`, `.kv`, `.pd`)
+  were never affected. The viewer now shows the rates the run wrote and calculates none itself; a run without
+  its rate files leaves these tabs empty and says why.
+- Process Analysis: the bars are the mean of the time window shown on the left, the window can be typed, and
+  the first output time (the starting state) is left out.
+- Import of a FACSIMILE experiment: a picked `.elog` is read as such, also when a `.easy` lies next to it.
+- `JUICE.bat` takes the first Python environment that has JUICE's packages and says so when there is none;
+  before, an environment without PyQt6 gave no window and no message.
+
 - Partitioning: the wall capacity C_w can be held constant above a chosen C* (row *Wall capacity* of the
   partitioning panel, `exp.partition_cw_cap` from code). Off by default, so existing experiments give the same
   results. With the limit at 1e4 µg m⁻³, far less of the volatile compounds (an injected VOC) goes to the wall.

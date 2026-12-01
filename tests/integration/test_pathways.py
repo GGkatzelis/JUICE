@@ -96,7 +96,7 @@ def ethanol_cs(tmp_path_factory):
             shutil.copy2(os.path.join(src, "scene_05" + ext), work)
     with contextlib.redirect_stdout(io.StringIO()):
         js = sp.prepare_scenario({"easy": str(work / "scene_05.easy"), "enz": str(work / "scene_05.enz")},
-                                 sp.load_paths(toml)["include_dir"], export_kv_pd=False, toml_path=toml,
+                                 sp.load_paths(toml)["include_dir"], export_kv_pd=True, toml_path=toml,
                                  solver=sp.solver_from_toml(toml, "fast"))
     subprocess.run([sys.executable, "-m", "juice.core.scenario_runner", js, "--toml", toml], capture_output=True, check=True)
     return js[:-5] + ".cs"

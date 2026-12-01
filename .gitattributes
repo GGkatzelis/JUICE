@@ -3,3 +3,6 @@
 
 # MCM downloads are verified by sha256 (mechanism_registry.py): never convert their line endings
 chemistry/mechanisms/base/** -text
+
+# Windows batch files need CRLF line endings, also in a downloaded archive
+*.bat text eol=crlf

@@ -96,9 +96,10 @@ def exact(t):
             "J": 8e-9 * M * injected, "L": 1e9 * math.exp(-27.6 / (276.0 * 3600.0) * diluted), "N": n, "O": 1e9 - n}
 
 
-def prepare(folder, profile, options=None):
+def prepare(folder, profile, options=None, rates=False):
     """Write the two input files into `folder` and prepare the scenario; returns the scenario file.
-    `options`: solver keys on top of the profile, e.g. {"jac_mode": "fd"} (what a settings file can set)."""
+    `options`: solver keys on top of the profile, e.g. {"jac_mode": "fd"} (what a settings file can set).
+    `rates`: the run also writes its reaction rates (.kv, _kinetics.npz, _reactions.csv), as the viewer needs them."""
     folder = str(folder)
     os.makedirs(folder, exist_ok=True)
     with open(os.path.join(folder, "exact_small.easy"), "w", encoding="latin-1") as fh:
@@ -107,7 +108,7 @@ def prepare(folder, profile, options=None):
         fh.write(enz_text())
     with contextlib.redirect_stdout(io.StringIO()):
         return sp.prepare_scenario({"easy": os.path.join(folder, "exact_small.easy"), "enz": os.path.join(folder, "exact_small.enz")},
-                                   sp.load_paths(TOML)["include_dir"], export_kv_pd=False, toml_path=TOML,
+                                   sp.load_paths(TOML)["include_dir"], export_kv_pd=bool(rates), toml_path=TOML,
                                    solver={**sp.solver_from_toml(TOML, profile), **(options or {})})
 
 

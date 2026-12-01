@@ -152,6 +152,16 @@ python -m juice.gui.results_viewer path\to\<name>.cs
 or drop a `.cs` file on the **JUICE** icon. Without a file, the viewer first asks whether you want
 the results of one experiment or of a study (a study opens in the study window).
 
+**Process Analysis, Reactivity and Pathways show the rates of the run itself.** The run writes the turnover of
+every reaction at every output time (`<name>_kinetics.npz`, `<name>.kv`) and the reactions with their
+coefficients (`<name>_reactions.csv`); the viewer reads these and calculates no rate a second time. A run made
+without them ("Also write the reaction rates …" unticked, `kv_pd=False`) leaves the three tabs empty, with a
+line that says so. In Process Analysis the bars on the right are the mean of the time window shown on the
+left: zoom the left panel, or type the window into *mean from … to …*; *whole run* sets it back. The first
+output time is in no mean and is not drawn: it is the starting state, not one the chemistry has reached. A
+species that stands on both sides of a reaction (`ROOH + OH --> … + OH`) is counted as produced and as
+consumed, as in the run's `.pd` file.
+
 The **Pathways** tab draws the reaction chains that formed a species, back to the injected compounds:
 double-click a species in the list on the left (or a box in the drawing) to trace it. Each box shows the
 structure, name and formula and the share of the species that passed through it; each arrow is as wide

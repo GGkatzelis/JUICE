@@ -407,9 +407,10 @@ if _QT:
             v = QVBoxLayout(self)
             v.addWidget(_info("An experiment modelled with FACSIMILE earlier: its master file (.easy) and the ENZ of that run become an "
                               "ordinary JUICE experiment — conditions, chemistry, injections and chamber effects are filled in and can "
-                              "be changed before the run. The ENZ is copied into the experiment folder; the original folder is not changed."))
+                              "be changed before the run. The ENZ is copied into the experiment folder; the original files are not changed "
+                              "(an .elog is unpacked into the folder <name>.from_elog next to it)."))
             g = QGridLayout(); r = 0
-            g.addWidget(QLabel("EASY file"), r, 0); self.file = QLineEdit(); self.file.setPlaceholderText(".easy of the FACSIMILE run (an .elog is accepted when its .easy lies next to it)")
+            g.addWidget(QLabel("EASY file"), r, 0); self.file = QLineEdit(); self.file.setPlaceholderText(".easy or .elog of the FACSIMILE run (an .elog needs no include folders)")
             self.file.editingFinished.connect(lambda: self._file_changed(self.file.text())); g.addWidget(self.file, r, 1)
             b = QPushButton("Browse …"); b.clicked.connect(self._pick_file); g.addWidget(b, r, 2); r += 1
             self.found = _info(""); g.addWidget(self.found, r, 1, 1, 2); r += 1
@@ -459,20 +460,29 @@ if _QT:
             from juice.core.elog_generator import easy_version, function_scope_for, FUNCTION_SCOPE_USE
             self.settings.setValue("facsimile/last_dir", os.path.dirname(p))
             self.folder = os.path.dirname(p); self.stem = os.path.splitext(os.path.basename(p))[0]
-            self.easy_path = os.path.join(self.folder, self.stem + ".easy")
+            # The picked file is the file that is read (30 Nov 2026, F. Rohrer): until then an .elog was replaced by
+            # the .easy next to it without a word, so include folders were searched although the elog holds every
+            # include file, and the chemistry could differ from what FACSIMILE ran.
+            is_elog = p.lower().endswith(".elog")
+            beside = os.path.join(self.folder, self.stem + ".easy")
+            self.easy_path = p if p.lower().endswith(".easy") else beside
             self.ver = easy_version(self.folder, stem=self.stem)
             self.enz.setText(find_enz(self.folder, self.stem, enz_name_in(p)))
             self.name.setText(safe_name(self.stem))
             parts = []
-            if not os.path.isfile(self.easy_path) and p.lower().endswith(".elog"):
-                try:                                     # only the elog: the master file and its includes are rebuilt from it
+            if is_elog:
+                try:                                     # the master file and its includes are rebuilt from the elog
                     self.easy_path, incs = easy_from_elog(p)
-                    parts.append(f"no {self.stem}.easy next to it: rebuilt with its {len(incs)} include file(s) from the .elog "
-                                 f"in {os.path.dirname(self.easy_path)} (what FACSIMILE ran)")
+                    parts.append(f"read: {os.path.basename(p)}, rebuilt with its {len(incs)} include file(s) from the .elog "
+                                 f"in {os.path.dirname(self.easy_path)} (what FACSIMILE ran; no include folders are searched)"
+                                 + (f"; {self.stem}.easy next to it is not used" if os.path.isfile(beside) else ""))
                 except Exception as e:
-                    parts.append(f"✖ no {self.stem}.easy next to it, and the .elog could not be split: {e}")
+                    parts.append(f"✖ the .elog could not be split: {e}")
             elif not os.path.isfile(self.easy_path):
-                parts.append(f"✖ no {self.stem}.easy next to it — the import reads the master file (an .elog holds every include inline)")
+                parts.append(f"✖ no {self.stem}.easy next to it: pick the .easy or the .elog of the run")
+            else:
+                parts.append(f"read: {os.path.basename(self.easy_path)}; its include files are searched in its folder, "
+                             "the folders added below and JUICE's include folder")
             parts.append(f"EASY {self.ver} ({'5.96b rule: a redefined FUNCTION applies from its line on' if function_scope_for(self.ver) == FUNCTION_SCOPE_USE else '6.00 rule: the last FUNCTION definition applies everywhere'})"
                          if self.ver else "no .fac/.out next to it: EASY version unknown, JUICE's own rules (6.00)")
             cs = os.path.join(self.folder, self.stem + ".cs")

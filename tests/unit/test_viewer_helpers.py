@@ -95,10 +95,13 @@ def test_juice_result_is_told_from_a_facsimile_one(tmp_path):
 def test_stoichiometry_and_reaction_labels():
     assert rv.BudgetEngine._parse_stoich(["oh", " 2*HO2 ", "0.5*ch3o2", "C2H5OH*X"]) == \
         [(1.0, "OH"), (2.0, "HO2"), (0.5, "CH3O2"), (1.0, "C2H5OH")]
-    assert rv.BudgetEngine._make_label(Reaction(["OH", "2*HO2"], ["H2O", "O2"], "k")) == "OH + HO2 → H2O + O2"
-    assert rv.BudgetEngine._make_label(Reaction([], ["HONO"], "k")) == "hv/wall → HONO"
-    long = rv.BudgetEngine._make_label(Reaction(["A", "B", "C"], ["D", "E", "F", "G"], "k"))
-    assert long == "A + B + ... → D + E + F + ..."
+    # coefficients are part of the label, and a cut side says how many terms it leaves out (30 Nov 2026: labels
+    # without coefficients, cut after two reactants and three products without a count)
+    assert rv.BudgetEngine._make_label(Reaction(["OH", "2*HO2"], ["H2O", "O2"], "k")) == "OH + 2 HO2 → H2O + O2"
+    assert rv.BudgetEngine._make_label(Reaction([], ["HONO"], "k")) == "(no reactant) → HONO"
+    assert rv.BudgetEngine._make_label(Reaction(["N2O5"], ["2*NA"], "k")) == "N2O5 → 2 NA"
+    long = rv.BudgetEngine._make_label(Reaction(["A", "B", "C", "X"], ["D", "E", "F", "G", "H", "I"], "k"))
+    assert long == "A + B + C + … (1 more) → D + E + F + G + … (2 more)"
 
 
 def test_no_code_uses_functions_that_current_matplotlib_removed():

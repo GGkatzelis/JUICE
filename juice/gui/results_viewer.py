@@ -376,417 +376,116 @@ def _carbon_class(name, parent_voc=None):
 # BudgetEngine
 # ─────────────────────────────────────────────────────────────────────────────
 class BudgetEngine:
-    """Vectorised reaction-rate budget engine for process analysis."""
+    """Process Analysis, Reactivity and Pathways from the reaction rates the run itself wrote (juice.core.run_rates:
+    <stem>_kinetics.npz and <stem>_reactions.csv).  No setting and no rate expression is evaluated here.  Until
+    30 Nov 2026 this class calculated every rate a second time from the columns of the .cs, and differently from
+    the run where a setting read an ENZ column, for O1D and for RH (F. Rohrer: 2027 of 7734 turnovers).  A run
+    without the rate files has nothing to show: `note` says why, and the tabs print it."""
+
+    NOT_LOADED = "No results with reaction rates are loaded."
 
     def __init__(self):
-        self.cfg = None
-        self.mechanism = None
-        self.var_assignments = []
+        self.cfg = None                 # the scenario (.json), for the injections of the run; not needed for the rates
+        self.rates = None               # run_rates.RunRates
+        self.note = self.NOT_LOADED     # why there are no rates
         self._ready = False
 
     # ── public ────────────────────────────────────────────────────────────────
     def load(self, config_path, include_dirs=None):
-        if not HAS_BUDGET:
-            raise ImportError("easy_parser / mechanism / mcm_kinetics not importable")
-        self._include_dirs = list(include_dirs or [])
-
+        """The scenario next to the results, and the rates of that run."""
         with open(config_path) as f:
             self.cfg = json.load(f)
-
         self.root = self.cfg.get('folder') or os.path.dirname(os.path.abspath(config_path))   # IDL-imported JSONs carry folder=''
-        chem_path = os.path.join(self.root, 'chemistry')
-        parser = EasyParser(base_path=chem_path)
-        self.mechanism = Mechanism()
-        self.var_assignments = []
+        return self.load_rates(config_path)
 
-        mech_files = sorted(self.cfg['mechanism_files'], key=lambda x: '.rate' not in x)
-        for f_name in mech_files:
-            f_path = os.path.join(chem_path, f_name)
-            if not os.path.exists(f_path):
-                continue
-            m_part = _parse_easy_cached(parser, f_path)
-            self.mechanism.species.extend(m_part.species)
-            self.mechanism.reactions.extend(m_part.reactions)
-            for p_name, p_expr in m_part.parameters.items():
-                p_clean = p_expr.replace('@', '**')
-                p_clean = re.sub(r'(?<=\d)[dD](?=[+-]?\d)', 'E', p_clean)
-                p_clean = re.sub(r'J\((\d+)\)', r'J\1', p_clean)
-                try:
-                    self.var_assignments.append(
-                        (p_name.upper(), compile(p_clean.strip(), '<string>', 'eval'))
-                    )
-                except Exception:
-                    pass
+    def load_rates(self, result_path):
+        """The rate files that belong to a result (.cs) or scenario (.json) file.  True when they are there."""
+        from juice.core import run_rates as rr
+        try:
+            self.rates, self.note = rr.RunRates.load(result_path), ""
+        except rr.RatesMissing as e:
+            self.rates, self.note = None, str(e)
+        self._ready = self.rates is not None
+        if self._ready:
+            print(f"[BudgetEngine] rates of the run: {len(self.rates.reactions)} reactions x {len(self.rates.time_s)} "
+                  f"output times from {os.path.basename(self.rates.source)}")
+        return self._ready
 
-        # Elog-mode JSONs: parse the canonical elog (a single flat-expanded file).
-        # Mirrors scenario_runner's elog_path handling; reactions/params merge in.
-        elog_path = self.cfg.get('elog_path', '')
-        if elog_path:
-            if not os.path.isabs(elog_path):
-                elog_path = os.path.join(self.root, elog_path)
-            if not os.path.exists(elog_path):
-                elog_path = self._regenerate_elog(config_path, elog_path) or elog_path
-            if os.path.exists(elog_path):
-                m_part = _parse_easy_cached(parser, elog_path)
-                self.mechanism.species.extend(m_part.species)
-                self.mechanism.reactions.extend(m_part.reactions)
-                for p_name, p_expr in m_part.parameters.items():
-                    p_clean = p_expr.replace('@', '**')
-                    p_clean = re.sub(r'(?<=\d)[dD](?=[+-]?\d)', 'E', p_clean)
-                    p_clean = re.sub(r'J\((\d+)\)', r'J\1', p_clean)
-                    try:
-                        self.var_assignments.append(
-                            (p_name.upper(), compile(p_clean.strip(), '<string>', 'eval'))
-                        )
-                    except Exception:
-                        pass
+    def _columns(self, df):
+        return {str(c).upper(): c for c in df.columns}
 
-        # ELOG mode (every run written by the step window / IDL import): the canonical elog IS the
-        # whole mechanism.  The JSON's custom_reactions, chamber_source_reactions, injection_reactions
-        # and artifacts are the parser's informational copies of the same EASY statements — the runner
-        # skips them in this mode (scenario_runner: `elif not _using_elog`, `_add_artifacts`), so the
-        # budget engine must too, or every reaction is counted twice (kOH stack 2× the .pd kOH).
-        _using_elog = bool(elog_path) and os.path.exists(elog_path)
-
-        # Blocked parameters
-        blocked = {p.upper() for p in self.cfg.get('blocked_parameters', [])}
-        if blocked:
-            self.var_assignments = [(n, c) for n, c in self.var_assignments if n not in blocked]
-
-        # j_scalings
-        for j_target, j_expr in self.cfg.get('j_scalings', {}).items():
-            j_clean = j_expr.upper().replace('@', '**')
-            try:
-                self.var_assignments.append((j_target.upper(), compile(j_clean, '<string>', 'eval')))
-            except Exception:
-                pass
-
-        # Artifact reactions (same as ScenarioRunner._add_artifacts)
-        arts = self.cfg.get('artifacts', {}) if not _using_elog else {}
-        if arts.get('active'):
-            scale = eval(str(arts.get('scale', '1.0')))
-            if arts.get('hono_active'):
-                self.mechanism.reactions.append(
-                    Reaction([], ['HONO'], f"({arts['hono_eqn']}) * {scale}"))
-            if arts.get('hcho_active'):
-                self.mechanism.reactions.append(
-                    Reaction([], ['HCHO'], arts['hcho_eqn']))
-            if arts.get('y_active'):
-                self.mechanism.reactions.append(
-                    Reaction(['OH'], ['HO2'], f"({arts['y_eqn']}) * 1e-9 * M * 2.4e-13"))
-            if arts.get('wall_active'):
-                self.mechanism.reactions.append(
-                    Reaction([], ['HONO'], str(arts['dark_hono'])))
-
-        # Custom reactions
-        for r in (self.cfg.get('custom_reactions', []) if not _using_elog else []):
-            if not r.get('reactants') or not r.get('products') or not r.get('rate'):
-                continue
-            reacs = [x.strip().upper() for x in r['reactants'].split('+') if x.strip()]
-            prods = [x.strip().upper() for x in r['products'].split('+') if x.strip()]
-            self.mechanism.reactions.append(Reaction(reacs, prods, r['rate']))
-
-        # IDL chamber_source_reactions (SHONO/SHCHO/H2O)
-        for r in (self.cfg.get('chamber_source_reactions', []) if not _using_elog else []):
-            if not r.get('products') or not r.get('rate'):
-                continue
-            reacts_str = r.get('reactants', '')
-            reacs = [x.strip().upper() for x in reacts_str.split('+') if x.strip()] if reacts_str.strip() else []
-            prods = [x.strip().upper() for x in r['products'].split('+') if x.strip()]
-            self.mechanism.reactions.append(Reaction(reacs, prods, r['rate']))
-
-        # IDL injection_reactions
-        enz_cols_upper = set()
-        enz_path_rv = next((os.path.join(self.root, f) for f in os.listdir(self.root)
-                            if f.lower().endswith('.enz') and 'kammer' in f.lower()), None)
-        if enz_path_rv and os.path.exists(enz_path_rv):
-            try:
-                with open(enz_path_rv, 'r', encoding='latin-1') as _fh:
-                    for _line in _fh:
-                        if _line.startswith('COLUMN'):
-                            _parts = _line.split('=', 1)
-                            _name = _parts[1].split('/')[0].split('(')[0].strip().upper()
-                            enz_cols_upper.add(_name)
-                        if '&&' in _line:
-                            break
-            except Exception:
-                pass
-        for r in (self.cfg.get('injection_reactions', []) if not _using_elog else []):
-            if not r.get('products') or not r.get('rate'):
-                continue
-            reacts_str = r.get('reactants', '')
-            reacs_raw = [x.strip().upper() for x in reacts_str.split('+') if x.strip()] if reacts_str.strip() else []
-            # Skip ENZ switch columns as reactants — they are constrained inputs, not ODE species
-            reacs = [s for s in reacs_raw
-                     if re.sub(r'^[\d\.]+\s*\*\s*', '', s) not in enz_cols_upper]
-            prods = [x.strip().upper() for x in r['products'].split('+') if x.strip()]
-            self.mechanism.reactions.append(Reaction(reacs, prods, r['rate']))
-
-        # Excluded reactions
-        excl = self.cfg.get('excluded_reactions', [])
-        if excl:
-            def _canon(lst):
-                s = set()
-                for x in lst:
-                    name = x.split('*')[-1].strip().upper()
-                    if name and not name.replace('.', '').isdigit():
-                        s.add(name)
-                return frozenset(s)
-            excl_keys = set(); overrides = []
-            for e in excl:
-                key = (_canon([x.strip() for x in e['reactants'].split('+') if x.strip()]),
-                       _canon([x.strip() for x in e['products'].split('+') if x.strip()]))
-                if e.get('action', 'Remove') == 'Modify Rate' and e.get('rate', '').strip():
-                    overrides.append((key, e['rate'].strip()))      # as the runner: patch the rate
-                else:
-                    excl_keys.add(key)
-            self.mechanism.reactions = [
-                rxn for rxn in self.mechanism.reactions
-                if (_canon(rxn.reactants), _canon(rxn.products)) not in excl_keys
-            ]
-            for rxn in self.mechanism.reactions:
-                rk = (_canon(rxn.reactants), _canon(rxn.products))
-                for key, new_rate in overrides:
-                    if rk == key:
-                        rxn.rate_expression = new_rate
-
-        # Compile safe_expr for every reaction
-        for rxn in self.mechanism.reactions:
-            expr = getattr(rxn, 'rate_expression', '0.0').upper()
-            expr = expr.replace('@', '**')
-            expr = re.sub(r'(?<=\d)[dD](?=[+-]?\d)', 'E', expr)
-            expr = re.sub(r'J\((\d+)\)', r'J\1', expr)
-            try:
-                rxn.safe_expr = compile(expr, '<string>', 'eval')
-            except Exception:
-                rxn.safe_expr = compile('0.0', '<string>', 'eval')
-
-        self._ready = True
-        print(f"[BudgetEngine] Loaded {len(self.mechanism.reactions)} reactions, "
-              f"{len(self.var_assignments)} parameters from {os.path.basename(config_path)}")
-
-    def _prepare_ctx(self, df):
-        """Build fully-evaluated vectorised context from a results DataFrame."""
-        n = len(df)
-        ctx = self._build_vec_ctx(df)
-
-        protected = set()
-        for env_key in self.cfg.get('env_map', {}):
-            if f'SAPHIR_{env_key}'.upper() in ctx:
-                protected.add(env_key.upper())
-
-        with warnings.catch_warnings():
-            warnings.simplefilter('ignore')
-            for _ in range(2):
-                for var_name, comp_expr in self.var_assignments:
-                    if var_name in protected:
-                        continue
-                    try:
-                        result = eval(comp_expr, globals(), ctx)
-                        ctx[var_name] = (np.full(n, float(result))
-                                         if np.isscalar(result)
-                                         else np.asarray(result, dtype=float))
-                    except Exception:
-                        ctx.setdefault(var_name, np.zeros(n))
-
-        if 'JO1D' in ctx and 'J1' not in ctx:
-            ctx['J1'] = ctx['JO1D']
-        elif 'SAPHIR_JO1D' in ctx and 'J1' not in ctx:
-            ctx['J1'] = ctx['SAPHIR_JO1D']
-        # J4/J7/J3/J11/J12: use plain names (from EASY script), fallback to SAPHIR_ names
-        for j_name, plain, saphir in [('J4','JNO2','SAPHIR_JNO2'), ('J7','JHONO','SAPHIR_JHONO'),
-                                       ('J3','JH2O2','SAPHIR_JH2O2'), ('J11','JHCHO_R','SAPHIR_JHCHO_R'),
-                                       ('J12','JHCHO_M','SAPHIR_JHCHO_M')]:
-            src = plain if plain in ctx else (saphir if saphir in ctx else None)
-            if src and j_name not in ctx:
-                ctx[j_name] = ctx[src]
-
-        T_arr   = ctx.get('TEMP', np.full(n, 298.15))
-        k_N2_q  = 2.15e-11 * np.exp(110.0 / T_arr)
-        k_O2_q  = 3.30e-11 * np.exp( 55.0 / T_arr)
-        k_H2O_q = np.full(n, 2.20e-10)
-        k_quench = (k_N2_q  * ctx.get('N2',  0.7809 * ctx['M']) +
-                    k_O2_q  * ctx.get('O2',  0.2095 * ctx['M']) +
-                    k_H2O_q * ctx.get('H2O', np.zeros(n)))
-        hv_arr = ctx.get('HV', np.ones(n))
-        j1 = ctx.get('J1', np.zeros(n)) * hv_arr
-        o3 = ctx.get('O3', np.zeros(n))
-        ctx['O1D'] = np.where(k_quench > 0, j1 * o3 / np.maximum(k_quench, 1e-30), 0.0)
-        return ctx
+    def _ppb_per_hour(self, df):
+        """Factor from molecules cm-3 s-1 to ppb per hour at every row, with the air density M of the run."""
+        from juice.core.run_rates import RatesMissing
+        self.rates.check_rows(len(df))
+        col = self._columns(df).get('M')
+        if col is None:
+            raise RatesMissing("The results have no column M (air density), so the rates cannot be shown in ppb per hour.")
+        return 1e9 * 3600.0 / df[col].to_numpy(dtype=float)
 
     def compute(self, species, df):
-        """Return (prod_dict, dest_dict) {label: np.array} fluxes in ppb hr⁻¹."""
+        """Return (prod_dict, dest_dict) {label: np.array} fluxes in ppb hr⁻¹.  A species on both sides of a
+        reaction appears in both, each with its own coefficient (the convention of the run's .pd file)."""
         if not self._ready:
             return {}, {}
-
-        spec_up = species.upper()
-        n = len(df)
-        ctx = self._prepare_ctx(df)
-        M_arr = ctx['M']
-
+        involved = self.rates.of(species)
+        if not involved:
+            return {}, {}
+        f = self._ppb_per_hour(df)
         prod, dest = {}, {}
-
-        for rxn in self.mechanism.reactions:
-            reac_parsed = self._parse_stoich(rxn.reactants)
-            prod_parsed = self._parse_stoich(rxn.products)
-
-            reac_names = [name for _, name in reac_parsed]
-            prod_names = [name for _, name in prod_parsed]
-            is_prod = spec_up in prod_names
-            is_dest = spec_up in reac_names
-            if not is_prod and not is_dest:
-                continue
-
-            try:
-                with warnings.catch_warnings():
-                    warnings.simplefilter('ignore')
-                    k = eval(rxn.safe_expr, globals(), ctx)
-            except Exception:
-                continue
-
-            if callable(k):
-                continue
-            k = np.full(n, float(k)) if np.isscalar(k) else np.asarray(k, dtype=float)
-
-            v = np.maximum(k, 0.0).copy()
-            for r_coeff, r_name in reac_parsed:
-                conc = ctx.get(r_name)
-                if conc is None:
-                    v = np.zeros(n)
-                    break
-                c = np.full(n, float(conc)) if np.isscalar(conc) else np.asarray(conc, dtype=float)
-                v *= np.maximum(c, 0.0) ** r_coeff
-
-            v_ppb_hr = np.maximum(v / M_arr, 0.0) * 1e9 * 3600.0
-            label = self._make_label(rxn)
-
-            if is_prod:
-                for coeff, name in prod_parsed:
-                    if name == spec_up:
-                        prod[label] = prod.get(label, np.zeros(n)) + coeff * v_ppb_hr
-
-            if is_dest:
-                for coeff, name in reac_parsed:
-                    if name == spec_up:
-                        dest[label] = dest.get(label, np.zeros(n)) + coeff * v_ppb_hr
-
+        for i, coeff, is_product in involved:
+            label = self.rates.reactions[i].label
+            target = prod if is_product else dest
+            flux = coeff * self.rates.turnover(i) * f
+            target[label] = target[label] + flux if label in target else flux
         return prod, dest
 
     def pathway_source(self, df):
-        """(producers(species) -> [pathways.Producer], time axis in hours) for pathways.Tracer: the rate constants and
-        concentrations are evaluated once, the reactions are indexed by product, the rates computed on demand."""
+        """(producers(species) -> [pathways.Producer], time axis in hours) for pathways.Tracer."""
         from juice.chemistry.pathways import Producer
         if not self._ready:
             return (lambda _sp: []), df.index.values.astype(float)
-        n = len(df)
-        ctx = self._prepare_ctx(df)
-        M_arr = ctx['M']
-        index = {}
-        for rxn in self.mechanism.reactions:
-            for coeff, name in self._parse_stoich(rxn.products):
-                index.setdefault(name, []).append((rxn, coeff))
+        f = self._ppb_per_hour(df)
         rates = {}
 
-        def rate(rxn):
-            key = id(rxn)
-            if key not in rates:
-                try:
-                    with warnings.catch_warnings():
-                        warnings.simplefilter('ignore')
-                        k = eval(rxn.safe_expr, globals(), ctx)
-                except Exception:
-                    k = 0.0
-                if callable(k):
-                    k = 0.0
-                v = np.maximum(np.full(n, float(k)) if np.isscalar(k) else np.asarray(k, dtype=float), 0.0).copy()
-                for r_coeff, r_name in self._parse_stoich(rxn.reactants):
-                    conc = ctx.get(r_name)
-                    if conc is None:
-                        v = np.zeros(n); break
-                    c = np.full(n, float(conc)) if np.isscalar(conc) else np.asarray(conc, dtype=float)
-                    v *= np.maximum(c, 0.0) ** r_coeff
-                rates[key] = np.maximum(v / M_arr, 0.0) * 1e9 * 3600.0
-            return rates[key]
+        def rate(i):
+            if i not in rates:
+                rates[i] = self.rates.turnover(i) * f
+            return rates[i]
 
         def producers(species):
             out = []
-            for rxn, coeff in index.get(species.upper(), []):
-                expr = getattr(rxn, 'rate_expression', '') or ''
-                out.append(Producer(self._parse_stoich(rxn.reactants), coeff, rate(rxn), self._make_label(rxn),
-                                    bool(re.search(r'\bJ\w*|PHTFKT|KHV', expr.upper())), expr))
+            for i, coeff, is_product in self.rates.of(species):
+                if not is_product:
+                    continue
+                r = self.rates.reactions[i]
+                light = any(n == 'HV' for _c, n in r.reactants) or bool(re.search(r'\bJ\w*|PHTFKT|KHV', r.rate_expression.upper()))
+                out.append(Producer(list(r.reactants), coeff, rate(i), r.label, light, r.rate_expression))
             return out
         return producers, df.index.values.astype(float)
 
     def compute_reactivity(self, radical, df):
-        """Return {label: np.array} pseudo-first-order loss rate coefficients (s⁻¹)."""
+        """Return {label: np.array} pseudo-first-order loss rate coefficients (s⁻¹): the turnover of every reaction
+        that consumes the radical, divided by the radical's concentration.  Where the radical is not above zero, a
+        reaction with the radical as its only reactant shows its rate constant and every other reaction 0."""
         if not self._ready:
             return {}
-
         rad_up = radical.upper()
-        n = len(df)
-        ctx = self._prepare_ctx(df)
-
+        losses = [(i, c) for i, c, is_product in self.rates.of(rad_up) if not is_product]
+        if not losses:
+            return {}
+        self.rates.check_rows(len(df))
+        col = self._columns(df).get(rad_up)
+        conc = df[col].to_numpy(dtype=float) if col is not None else np.zeros(len(df))
+        there = conc > 0
         contributions = {}
-        for rxn in self.mechanism.reactions:
-            reac_parsed = self._parse_stoich(rxn.reactants)
-            if rad_up not in [name for _, name in reac_parsed]:
-                continue
-
-            try:
-                with warnings.catch_warnings():
-                    warnings.simplefilter('ignore')
-                    k = eval(rxn.safe_expr, globals(), ctx)
-            except Exception:
-                continue
-            if callable(k):
-                continue
-            k = np.full(n, float(k)) if np.isscalar(k) else np.asarray(k, dtype=float)
-
-            v = np.maximum(k, 0.0).copy()
-            radical_skipped = False
-            for r_coeff, r_name in reac_parsed:
-                if r_name == rad_up and not radical_skipped:
-                    radical_skipped = True
-                    if r_coeff > 1.0:
-                        conc = ctx.get(r_name)
-                        if conc is None:
-                            v = np.zeros(n); break
-                        c = (np.full(n, float(conc)) if np.isscalar(conc)
-                             else np.asarray(conc, dtype=float))
-                        v *= np.maximum(c, 0.0) ** (r_coeff - 1.0)
-                else:
-                    conc = ctx.get(r_name)
-                    if conc is None:
-                        v = np.zeros(n); break
-                    c = (np.full(n, float(conc)) if np.isscalar(conc)
-                         else np.asarray(conc, dtype=float))
-                    v *= np.maximum(c, 0.0) ** r_coeff
-
-            label = self._make_label(rxn)
-            contributions[label] = contributions.get(label, np.zeros(n)) + v
-
+        for i, _coeff in losses:
+            r = self.rates.reactions[i]
+            alone = len(r.reactants) == 1 and r.reactants[0][0] == 1.0
+            fallback = self.rates.k_values[:, i].astype(float) if alone else np.zeros(len(df))
+            v = np.where(there, self.rates.turnover(i) / np.where(there, conc, 1.0), fallback)
+            contributions[r.label] = contributions[r.label] + v if r.label in contributions else v
         return contributions
-
-    def _regenerate_elog(self, config_path: str, wanted: str) -> str:
-        """The JSON names a JUICE elog that is not on disk (FACSIMILE reference folders: the elog is a
-        derived file the GUI writes at run time).  Rebuild it from the .easy next to the JSON into the
-        user's temp folder — never into the scenario folder — and return its path ('' if impossible)."""
-        try:
-            import tempfile
-            from juice.core.elog_generator import generate_both
-            stem = os.path.splitext(os.path.basename(config_path))[0]
-            easy = os.path.join(self.root, stem + '.easy')
-            if not os.path.isfile(easy):
-                return ''
-            out = os.path.join(tempfile.gettempdir(), 'JUICE_elog', stem)
-            os.makedirs(out, exist_ok=True)
-            dirs = [self.root, os.path.join(self.root, 'chemistry')] + [d for d in self._include_dirs if d and os.path.isdir(d)]
-            _raw, canon = generate_both(easy, search_dirs=dirs, output_dir=out)
-            print(f"[BudgetEngine] {os.path.basename(wanted)} not found — rebuilt from {os.path.basename(easy)} in {out}")
-            return canon
-        except Exception as e:
-            print(f"[BudgetEngine] could not rebuild the elog: {e}")
-            return ''
 
     # ── private helpers ───────────────────────────────────────────────────────
     @staticmethod
@@ -805,92 +504,8 @@ class BudgetEngine:
 
     @staticmethod
     def _make_label(rxn):
-        reacs = [r.split('*')[-1].strip() for r in rxn.reactants] or ['hv/wall']
-        prods = [p.split('*')[-1].strip() for p in rxn.products]
-        lhs = ' + '.join(reacs[:2]) + (' + ...' if len(reacs) > 2 else '')
-        rhs = ' + '.join(prods[:3]) + (' + ...' if len(prods) > 3 else '')
-        return f"{lhs} → {rhs}"
-
-    def _build_vec_ctx(self, df):
-        n = len(df)
-        ctx = {}
-        for col in df.columns:
-            try:
-                ctx[col.upper()] = df[col].values.astype(float)
-            except Exception:
-                pass
-
-        M_arr = ctx.get('M', np.full(n, 2.5e19))
-
-        T_arr = ctx.get('T', ctx.get('TEMP', ctx.get('SAPHIR_T', ctx.get('SAPHIR_TEMP', np.full(n, 298.15)))))
-        HV_arr = ctx.get('HV', ctx.get('SAPHIR_HV', np.ones(n)))
-        JNO2_arr = ctx.get('JNO2', ctx.get('SAPHIR_JNO2', np.zeros(n)))
-
-        COSX_arr = np.full(n, 0.5)
-        _sz = ctx.get('SZ', ctx.get('SAPHIR_SZ', None))
-        if _sz is not None:
-            COSX_arr = np.maximum(np.cos(_sz * np.pi / 180.0), 1e-4)
-        safe_cosx = np.where(COSX_arr > 0, COSX_arr, 1e-4)
-
-        # O2/N2: respect env_map/config overrides. Atmospheric fractions are only
-        # applied if not already provided by the user (mirrors scenario_runner fix).
-        ctx.setdefault('O2', 0.2095 * M_arr)
-        ctx.setdefault('N2', 0.7809 * M_arr)
-        ctx.update({
-            'T': T_arr, 'TEMP': T_arr,
-            'M': M_arr,
-            'HV': HV_arr,
-            'COSX': COSX_arr,
-            'JNO2': JNO2_arr,
-            'np': np, 'exp': np.exp, 'EXP': np.exp,
-            'LOG10': np.log10, 'log10': np.log10,
-            'LOG': np.log, 'log': np.log,
-            'COS': np.cos, 'SIN': np.sin, 'SQRT': np.sqrt,
-            'AMAX': np.maximum, 'AMIN': np.minimum,
-        })
-
-        # fallback for an expression that names them without defining them; KMT values come from the
-        # mechanism's own parameters (the approximate KMT functions were removed on 25 Nov 2026)
-        ctx['KRO2'] = mcm_kinetics.KRO2
-        ctx['COMPRC'] = mcm_kinetics.COMPRC
-
-        def _phtfkt(a, b, c, _c=safe_cosx, _j=JNO2_arr, _hv=HV_arr):
-            cs_j = a * _c ** b * np.exp(np.clip(c / _c, -700, 700))
-            jno2_cs = 1.165e-2 * _c ** 0.244 * np.exp(np.clip(-0.267 / _c, -700, 700))
-            scale = np.where(
-                (_j > 0) & (jno2_cs > 0),
-                np.minimum(_j / np.where(jno2_cs > 0, jno2_cs, 1e-30), 1.0),
-                1.0
-            )
-            return cs_j * scale * _hv
-
-        ctx['PHTFKT'] = _phtfkt
-        ctx['PHTFKT_CS'] = lambda a, b, c, _c=safe_cosx: (
-            a * _c ** b * np.exp(np.clip(c / _c, -700, 700))
-        )
-
-        h2o = ctx.get('H2O', ctx.get('SAPHIR_H2O', 0.01 * M_arr))
-        h2o_max = np.nanmax(h2o)
-        if h2o_max < 1e14:
-            if h2o_max > 1.0:
-                h2o = (h2o / 100.0) * M_arr
-            else:
-                h2o = h2o * M_arr
-        ctx['H2O'] = h2o
-
-        p_sat = np.exp(21.36469 - 5339.66 / T_arr)
-        ctx['RH'] = np.clip(
-            (ctx['H2O'] / M_arr) * 100.0 / (p_sat / (1.38e-16 * T_arr * M_arr)), 0, 100
-        )
-
-        for env_key in self.cfg.get('env_map', {}):
-            if env_key.upper() == 'H2O':
-                continue
-            saphir_col = f'SAPHIR_{env_key}'.upper()
-            if saphir_col in ctx:
-                ctx[env_key.upper()] = ctx[saphir_col]
-
-        return ctx
+        from juice.core.run_rates import reaction_label
+        return reaction_label(BudgetEngine._parse_stoich(rxn.reactants), BudgetEngine._parse_stoich(rxn.products))
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1259,9 +874,21 @@ class ResultsViewer(QMainWindow):
         pa_row.addWidget(QLabel("group into Other below"))
         self.pa_thresh = QDoubleSpinBox(); self.pa_thresh.setRange(0.0, 50.0); self.pa_thresh.setDecimals(1)
         self.pa_thresh.setSingleStep(0.5); self.pa_thresh.setValue(2.0); self.pa_thresh.setSuffix(" %")
-        self.pa_thresh.setToolTip("pathways whose time-average share of the total production (or destruction) is below this are summed into 'Other'")
+        self.pa_thresh.setToolTip("pathways whose share of the mean production (or destruction) in the chosen time window is below this are summed into 'Other'")
         self.pa_thresh.valueChanged.connect(lambda _v: self._update_budget(self._pa_species) if getattr(self, "_pa_species", "") else None)
-        pa_row.addWidget(self.pa_thresh); pa_row.addStretch()
+        pa_row.addWidget(self.pa_thresh)
+        pa_row.addWidget(QLabel("  mean from"))
+        self._pa_window = None                          # (start, end) in hours of the time axis; None = the whole run
+        self.pa_from = QLineEdit(); self.pa_to = QLineEdit()
+        for w, tip in ((self.pa_from, "start"), (self.pa_to, "end")):
+            w.setFixedWidth(72); w.setPlaceholderText("HH:MM")
+            w.setToolTip(f"{tip} of the time window (HH:MM, UTC) the bars and the 'Other' grouping are averaged over.\n"
+                         "Zooming the left panel sets it; typing it sets the zoom.")
+            w.editingFinished.connect(self._pa_window_typed)
+        pa_row.addWidget(self.pa_from); pa_row.addWidget(QLabel("to")); pa_row.addWidget(self.pa_to)
+        self.pa_whole = QPushButton("whole run"); self.pa_whole.clicked.connect(self._pa_whole_run)
+        self.pa_whole.setToolTip("the means over the whole run again (without its first output time, the starting state)")
+        pa_row.addWidget(self.pa_whole); pa_row.addStretch()
         pa_layout.addLayout(pa_row)
         pa_layout.addWidget(self.pa_canvas)
         self.right_tabs.addTab(pa_widget, "Process Analysis")
@@ -1875,6 +1502,10 @@ class ResultsViewer(QMainWindow):
                 candidates.append(legacy)
         if candidates:
             self._load_config(candidates[0], silent=True)
+        else:                                          # no scenario file: the run's rates are next to the results
+            self.budget_engine.load_rates(csv_path)
+            self._rates_status("no scenario .json")
+            self._default_budget()
 
     # ── figure list (report_basket / report_dock) ─────────────────────────────
     def _init_figure_list(self):
@@ -2028,26 +1659,113 @@ class ResultsViewer(QMainWindow):
             return
         try:
             self.budget_engine.load(path, include_dirs=self._toml_include_dirs())
+            if not self.budget_engine._ready and getattr(self, "csv_path", ""):
+                self.budget_engine.load_rates(self.csv_path)
             name = os.path.basename(path)
             if hasattr(self, '_cs_ts_fig'):            # the injections panel needs the scenario's burst list
                 try:
                     self._cs_draw_injection_ts()
                 except Exception:
                     pass
-            self._config_label_text = f"✓ {name}"
-            self.cfg_status.setText(self._config_label_text)
-            if hasattr(self, 'pa_fig') and not getattr(self, '_pa_species', ''):   # default Process Analysis species: O3
-                default = next((c for c in self.df.columns if c.upper() == 'O3'), None)
-                if default:
-                    try:
-                        self._update_budget(default)
-                    except Exception as _e:
-                        print(f"[viewer] default process analysis skipped: {_e}")
+            self._rates_status(f"✓ {name}")
+            self._default_budget()
             if not silent:
                 print(f"[BudgetEngine] Config loaded: {path}")
         except Exception as e:
             self.cfg_status.setText(f"Error: {e}")
             print(f"[BudgetEngine] Load failed: {e}")
+
+    def _rates_status(self, text):
+        """The line under the scenario name: whether the rates of the run are there."""
+        e = self.budget_engine
+        self._config_label_text = text + ("; reaction rates of the run" if e is not None and e._ready
+                                          else "; no reaction rates (Process Analysis, Reactivity and Pathways are empty)")
+        self.cfg_status.setText(self._config_label_text)
+        self.cfg_status.setToolTip((e.note if e is not None and not e._ready else
+                                    "scenario and reaction rates of the run, loaded automatically next to the result"))
+
+    def _default_budget(self):
+        if hasattr(self, 'pa_fig') and not getattr(self, '_pa_species', ''):   # default Process Analysis species: O3
+            default = next((c for c in self.df.columns if c.upper() == 'O3'), None)
+            if default:
+                try:
+                    self._update_budget(default)
+                except Exception as _e:
+                    print(f"[viewer] default process analysis skipped: {_e}")
+
+    def _no_rates_text(self):
+        e = self.budget_engine
+        return e.note if e is not None and e.note else BudgetEngine.NOT_LOADED
+
+    # ── Process Analysis: the time window of the means ────────────────────────
+    def _pa_hours(self, text, after=None):
+        """'HH:MM' (or decimal hours) -> hours on the time axis of the run, on the first day that lies inside the
+        run (and after `after`).  None when the text is not a time."""
+        text = (text or "").strip()
+        try:
+            if ":" in text:
+                hh, mm = text.split(":")[:2]
+                h = int(hh) + float(mm or 0) / 60.0
+            else:
+                h = float(text)
+        except ValueError:
+            return None
+        t = self.df.index.values.astype(float)
+        lo = t[0] if after is None else after
+        while h < lo - 1e-9 and h + 24.0 <= t[-1] + 1e-9:
+            h += 24.0
+        return h
+
+    def _pa_window_typed(self):
+        a = self._pa_hours(self.pa_from.text())
+        b = self._pa_hours(self.pa_to.text(), after=a)
+        if a is None or b is None or b <= a:
+            self._pa_show_window()                      # not a window: the fields show the one in use again
+            return
+        self._pa_window = (a, b)
+        if getattr(self, "_pa_species", ""):
+            self._update_budget(self._pa_species)
+
+    def _pa_whole_run(self):
+        self._pa_window = None
+        if getattr(self, "_pa_species", ""):
+            self._update_budget(self._pa_species)
+        else:
+            self._pa_show_window()
+
+    def _pa_rows(self):
+        """(rows the means are taken over, start, end in hours).  The first output time is never part of a mean: it
+        is the starting state (every species at its initial value), not a state the chemistry has reached."""
+        t = self.df.index.values.astype(float)
+        rows = np.ones(len(t), dtype=bool)
+        if len(t) > 2:
+            rows[0] = False
+        w = getattr(self, "_pa_window", None)
+        if w is not None:
+            inside = rows & (t >= w[0] - 1e-9) & (t <= w[1] + 1e-9)
+            if inside.any():
+                rows = inside
+        return rows, float(t[rows][0]), float(t[rows][-1])
+
+    def _pa_show_window(self):
+        if not hasattr(self, "pa_from"):
+            return
+        _rows, a, b = self._pa_rows()
+        for w, h in ((self.pa_from, a), (self.pa_to, b)):
+            w.blockSignals(True); w.setText(_fmt_hhmm(h, None)); w.blockSignals(False)
+
+    def _pa_zoomed(self, ax):
+        """The left panel was zoomed or panned: its time range becomes the window of the means."""
+        if getattr(self, "_pa_busy", False):
+            return
+        lo, hi = ax.get_xlim()
+        t = self.df.index.values.astype(float)
+        whole = lo <= t[0] + 1e-9 and hi >= t[-1] - 1e-9
+        new = None if whole else (max(lo, t[0]), min(hi, t[-1]))
+        if new == getattr(self, "_pa_window", None):
+            return
+        self._pa_window = new
+        QTimer.singleShot(0, lambda: self._update_budget(self._pa_species) if getattr(self, "_pa_species", "") else None)
 
     # ── Process Analysis tab ──────────────────────────────────────────────────
     # ── Pathways tab ───────────────────────────────────────────────────────────
@@ -2168,8 +1886,7 @@ class ResultsViewer(QMainWindow):
             return
         if self.budget_engine is None or not getattr(self.budget_engine, "_ready", False):
             self.pw_fig.clear()
-            self.pw_fig.text(0.5, 0.5, "The pathways need the run's scenario (.json next to the results) for the reaction rates.",
-                             ha="center", va="center")
+            self.pw_fig.text(0.5, 0.5, self._no_rates_text(), ha="center", va="center", wrap=True)
             self.pw_canvas.draw(); return
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
@@ -2211,10 +1928,9 @@ class ResultsViewer(QMainWindow):
             return
 
         if not (self.budget_engine and self.budget_engine._ready):
-            ax_msg.text(0.5, 0.5,
-                        "No scenario config loaded.\n"
-                        "Use 'Load Scenario Config (.json)' in the left panel.",
-                        ha='center', va='center', transform=ax_msg.transAxes, fontsize=14)
+            ax_msg.axis('off')
+            ax_msg.text(0.5, 0.5, self._no_rates_text(), ha='center', va='center', transform=ax_msg.transAxes,
+                        fontsize=12, wrap=True)
             self.pa_canvas.draw()
             return
 
@@ -2228,8 +1944,8 @@ class ResultsViewer(QMainWindow):
 
         if not prod and not dest:
             ax_msg.text(0.5, 0.5,
-                        f"'{species}' not found in mechanism reactions.\n"
-                        f"(It may be an env/SAPHIR variable, not a modelled species.)",
+                        f"'{species}' takes part in no reaction of the run.\n"
+                        f"(It may be a setting or a measured input, not a modelled species.)",
                         ha='center', va='center', transform=ax_msg.transAxes, fontsize=13)
             self.pa_canvas.draw()
             return
@@ -2242,14 +1958,23 @@ class ResultsViewer(QMainWindow):
         t = self.df.index.values
 
         THRESH = float(self.pa_thresh.value()) / 100.0 if hasattr(self, "pa_thresh") else 0.02
+        rows, w0, w1 = self._pa_rows()                  # the means: over the chosen window, never the first output time
+        self._pa_show_window()
+
+        def _mean(arr):
+            return float(np.nanmean(np.asarray(arr)[rows]))
+        if len(t) > 2:                                  # the starting state is not drawn either: its rates are those of
+            t = t[1:]                                   # the initial values, often far off the scale of the run
+            prod = {k: v[1:] for k, v in prod.items()}; dest = {k: v[1:] for k, v in dest.items()}
+            rows = rows[1:]
 
         def _group(pathways):
             if not pathways:
                 return {}, np.zeros(len(t))
-            total = max(sum(np.nanmean(v) for v in pathways.values()), 1e-30)
+            total = max(sum(_mean(v) for v in pathways.values()), 1e-30)
             major, other = {}, None
-            for lbl, arr in sorted(pathways.items(), key=lambda x: -np.nanmean(x[1])):
-                if np.nanmean(arr) / total >= THRESH:
+            for lbl, arr in sorted(pathways.items(), key=lambda x: -_mean(x[1])):
+                if _mean(arr) / total >= THRESH:
                     major[lbl] = arr
                 else:
                     other = arr if other is None else other + arr
@@ -2258,9 +1983,9 @@ class ResultsViewer(QMainWindow):
         major_prod, other_prod = _group(prod)
         major_dest, other_dest = _group(dest)
 
-        if np.nanmean(other_prod) > 0:
+        if _mean(other_prod) > 0:
             major_prod['Other production'] = other_prod
-        if np.nanmean(other_dest) > 0:
+        if _mean(other_dest) > 0:
             major_dest['Other destruction'] = other_dest
 
         gs = self.pa_fig.add_gridspec(1, 2, width_ratios=[2.4, 1], wspace=0.9,
@@ -2271,7 +1996,7 @@ class ResultsViewer(QMainWindow):
         # HV shading
         hv_col = next((c for c in self.df.columns if c.upper() in ('SAPHIR_HV', 'HV')), None)
         if hv_col is not None:
-            hv = self.df[hv_col].values
+            hv = self.df[hv_col].values[-len(t):]
             in_open, t0 = False, None
             for ti, vi in zip(t, hv):
                 if vi > 0 and not in_open:
@@ -2303,9 +2028,17 @@ class ResultsViewer(QMainWindow):
         # Shade the destruction region (below zero) with a light red tint.
         # Save and restore y-limits so the span's infinite extent doesn't
         # override the data-driven autoscale.
+        if getattr(self, "_pa_window", None) is not None:          # the chosen window: the left panel shows it, scaled to it
+            top = max([float(np.nanmax(sum(prod_arrays)[rows]))] if prod_arrays else [0.0])
+            low = min([float(np.nanmin(sum(dest_arrays)[rows]))] if dest_arrays else [0.0])
+            span = (top - low) or 1.0
+            self._pa_busy = True
+            ax_ts.set_xlim(w0, w1); ax_ts.set_ylim(low - 0.05 * span, top + 0.05 * span)
+            self._pa_busy = False
         _ylim = ax_ts.get_ylim()
         ax_ts.axhspan(_ylim[0], 0, color='#ffdddd', alpha=0.25, zorder=0, linewidth=0)
         ax_ts.set_ylim(_ylim)
+        ax_ts.callbacks.connect('xlim_changed', self._pa_zoomed)   # zooming or panning selects the window of the means
 
         ax_ts.set_xlabel("Time of Day (UTC)", fontweight='bold')
         ax_ts.xaxis.set_major_formatter(FuncFormatter(_fmt_hhmm))
@@ -2322,22 +2055,22 @@ class ResultsViewer(QMainWindow):
 
         # ── Bar chart: all positive, destruction at bottom, production at top ──
         # Destruction: sorted ascending → smallest at bottom, largest just below middle
-        dest_sorted = sorted(major_dest.items(), key=lambda x: np.nanmean(x[1]))
+        dest_sorted = sorted(major_dest.items(), key=lambda x: _mean(x[1]))
         # Production: sorted descending → largest just above middle, smallest at top
-        prod_sorted = sorted(major_prod.items(), key=lambda x: -np.nanmean(x[1]))
+        prod_sorted = sorted(major_prod.items(), key=lambda x: -_mean(x[1]))
 
         bar_labels, bar_vals, bar_colors = [], [], []
         n_dest = len(dest_sorted)
 
         for lbl, arr in dest_sorted:
             bar_labels.append(lbl)
-            bar_vals.append(np.nanmean(arr))          # positive (absolute)
+            bar_vals.append(_mean(arr))               # positive (absolute)
             idx = next((i for i, k in enumerate(dest_labels) if k == lbl), 0)
             bar_colors.append(_DEST_COLORS[idx % len(_DEST_COLORS)])
 
         for lbl, arr in prod_sorted:
             bar_labels.append(lbl)
-            bar_vals.append(np.nanmean(arr))          # positive
+            bar_vals.append(_mean(arr))               # positive
             idx = next((i for i, k in enumerate(prod_labels) if k == lbl), 0)
             bar_colors.append(_PROD_COLORS[idx % len(_PROD_COLORS)])
 
@@ -2363,7 +2096,8 @@ class ResultsViewer(QMainWindow):
                                linestyle='-', zorder=3)
 
             ax_bar.set_xlabel("|Mean flux|\n(ppb hr⁻¹)", fontsize=12)
-            ax_bar.set_title("Time-average", fontsize=13)
+            ax_bar.set_title(f"Mean {_fmt_hhmm(w0, None)}–{_fmt_hhmm(w1, None)}"
+                             + ("" if getattr(self, "_pa_window", None) is not None else " (whole run)"), fontsize=13)
             ax_bar.grid(True, axis='x', linestyle='--', alpha=0.35)
 
             # Section labels outside the axes box, centred on each block.
@@ -2608,9 +2342,9 @@ class ResultsViewer(QMainWindow):
         ax_msg = self.rx_fig.add_subplot(111)
 
         if not (self.budget_engine and self.budget_engine._ready):
-            ax_msg.text(0.5, 0.5,
-                        "No scenario config loaded.\nUse 'Load Scenario Config (.json)'.",
-                        ha='center', va='center', transform=ax_msg.transAxes, fontsize=14)
+            ax_msg.axis('off')
+            ax_msg.text(0.5, 0.5, self._no_rates_text(), ha='center', va='center', transform=ax_msg.transAxes,
+                        fontsize=12, wrap=True)
             self.rx_canvas.draw()
             return
 
@@ -2656,7 +2390,7 @@ class ResultsViewer(QMainWindow):
 
         hv_col = next((c for c in self.df.columns if c.upper() in ('SAPHIR_HV', 'HV')), None)
         if hv_col is not None:
-            hv = self.df[hv_col].values
+            hv = self.df[hv_col].values[-len(t):]
             in_open, t0 = False, None
             for ti, vi in zip(t, hv):
                 if vi > 0 and not in_open:

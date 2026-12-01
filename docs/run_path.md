@@ -148,7 +148,7 @@ hand: `python -m juice.core.scenario_runner <name>.json --solver precise`.
 | | |
 |---|---|
 | **Files** | `juice/api.py` (`Results`), `run_benchmark.py` (`parse_cs_file`), `results_viewer.py` |
-| **Reads** | `<name>.cs` (and `.kv`, `.pd` for the viewer's Process Analysis) |
+| **Reads** | `<name>.cs`; for Process Analysis, Reactivity and Pathways the rates the run wrote (`<name>_kinetics.npz`, `<name>_reactions.csv`; `juice/core/run_rates.py`) |
 | **Does** | reads the columns into a table. `ppb()` converts with the model's air density (column `M`) |
 | **Step in** | anything you do with the numbers. `r.df` is a pandas DataFrame |
 

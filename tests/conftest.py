@@ -44,10 +44,10 @@ def _repo_cwd(monkeypatch):
 
 @pytest.fixture(scope="session")
 def exact_small_run(tmp_path_factory):
-    """The exact-answer experiment (tests/exact_small.py) run once with the fast profile:
-    (scenario file, result table).  For tests of what is computed from a finished run."""
+    """The exact-answer experiment (tests/exact_small.py) run once with the fast profile, with its reaction rates
+    written: (scenario file, result table).  For tests of what is shown from a finished run."""
     import exact_small
-    js = exact_small.prepare(tmp_path_factory.mktemp("exact_small"), "fast")
+    js = exact_small.prepare(tmp_path_factory.mktemp("exact_small"), "fast", rates=True)
     return js, exact_small.run(js)
 
 
