@@ -429,6 +429,9 @@ Measurements for comparison in the viewer are a second file, `<date>.observation
 
 ## 6. Experiments set up for FACSIMILE
 
+A script of your own that does not follow the SAPHIR template is not imported but run unchanged: *Run an EASY or
+elog file as it is* in the Chambers menu (user guide, section of the same name).
+
 *Import a FACSIMILE experiment* (menu, Step 1, or `python -m juice.gui.juice_gui path\to\<name>.easy`) reads an
 EASY file and the ENZ it names back into an experiment description, regenerates both and compares them
 statement by statement with the originals; what did not round-trip is listed under *Needs attention*.

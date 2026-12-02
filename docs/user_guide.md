@@ -31,6 +31,7 @@ It stays open, so the next window is one click away. The Chambers circle opens t
 | Open a saved experiment (`.experiment.json`) | Results of a study (`.study.json`) |
 | New study (sweep, or several experiments with one change) | |
 | Import a FACSIMILE experiment (`.easy` + ENZ) | |
+| Run an EASY or elog file as it is | |
 
 - **One window per choice.** The choice opens in its own window and the menu closes. Click the icon
   again for another window at any time, while others are still open.
@@ -144,6 +145,35 @@ once (as `PHTFKT` is in a SAPHIR scenario: clear-sky first, jNO2-scaled later) a
 line on in 5.96b, while in 6.00 the last definition applies everywhere. The J values differ by about
 40 % between the two, so the run follows the rule of its EASY. Without a `.fac` / `.out`, JUICE uses
 the 6.00 rule, as for its own experiments.
+
+### Run an EASY or elog file as it is
+```powershell
+python -m juice.gui.easy_run_window path\to\<name>.easy      # the window
+python -m juice.core.easy_direct path\to\<name>.easy --run   # the same without a window
+```
+The entry *Run an EASY or elog file as it is* (Chambers menu, File menu of the experiment window, and the button
+*Run the file as it is …* in the import dialog) hands a script of your own to the solver unchanged. Nothing is
+translated into an experiment description and written again, so the run is the model of your file. This is the
+route for a script that does not follow the SAPHIR template of the IDL tools: the chemistry written in the
+master file, other names for roof and light, injection columns that carry amounts, species held to measured
+columns.
+
+- **Which route?** *Import a FACSIMILE experiment* makes an experiment you can change in the five steps, by
+  rebuilding the files from the template. Its dialog compares the rebuilt files with yours; when they differ
+  it says so in one red sentence above the buttons, and then this route is the one that runs your file.
+- **What you choose:** the file (`.easy` or `.elog`), its ENZ (found from `FILES[ENZ]`), include folders (for an
+  `.easy`; an `.elog` holds its include files), the run folder, the solver profile, and whether the reaction
+  rates are written.
+- **Where it runs:** the file and its ENZ are copied into the run folder (`runs/<name>` unless you choose
+  another). The originals are never changed, the folder of the original is refused as run folder, and so is a
+  folder that holds a FACSIMILE run of the same name.
+- **What you see:** what the parser found in the file (reactions, injections, species held to measurements,
+  ENZ columns used), the solver's log, and *Open results* when the run is done. The steps Chemistry, Injections
+  and Chamber do not apply to such a run.
+- **The record:** the scenario notes the files it was built from with their checksums
+  (`built_from` in `<name>.json`); `juice.core.easy_direct.verify` tells whether one changed since.
+
+The idea and the safeguards are F. Rohrer's `scenario_from_easy.py`.
 
 ### Results without the window
 ```powershell

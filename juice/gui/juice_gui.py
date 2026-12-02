@@ -866,6 +866,7 @@ class JuiceWindow(QMainWindow, ExperimentHost):
         m.addAction("New experiment (blank)", QKeySequence("Ctrl+N"), self._new)
         m.addAction("Open experiment (.experiment.json) …", QKeySequence("Ctrl+O"), self._open)
         m.addAction("Import a FACSIMILE experiment (.easy + ENZ) …", lambda: self.import_from_facsimile(self))
+        m.addAction("Run an EASY or elog file as it is …", lambda: self.run_easy_as_is())
         m.addAction("Save experiment", QKeySequence("Ctrl+S"), lambda: self._save())
         m.addAction("Save experiment as …", self._save_as)
         m.addAction("Open experiment folder", self._open_folder)

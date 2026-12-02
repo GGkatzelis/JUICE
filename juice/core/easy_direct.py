@@ -1,0 +1,228 @@
+"""Run an existing EASY or elog file as it is.
+
+    python -m juice.core.easy_direct <file.easy | file.elog> [--enz FILE] [--out DIR] [--include DIR ...]
+                                     [--toml FILE] [--solver fast|precise|twostep] [--no-kvpd] [--run]
+
+The file is handed to the solver's preparation unchanged: nothing is translated into an experiment description and
+written again.  That is what a script outside the SAPHIR template of the IDL tools needs (the chemistry written in the
+master file, other names for roof and light, injection columns that carry amounts, species held to measured columns):
+"Import a FACSIMILE experiment" rebuilds such a file from the template, and the result is another model
+(F. Rohrer, 2 Dec 2026, on JUICE 1.0.1 with a GECKO-A nonanal experiment).
+
+What happens:
+  1. the start file and its ENZ are COPIED into the run folder (--out, default <output_root>/<stem>); the originals
+     are never changed and nothing is written next to them;
+  2. the copy is prepared as every run is (scenario_prep.prepare_scenario: EASY -> elog -> scenario JSON), with the
+     EASY version rule of the .fac / .out next to the original;
+  3. the scenario records what it was built from (files with their SHA-256), so verify() can tell later whether an
+     input changed;
+  4. with --run the solver runs it.
+
+An .elog holds its include files inline and needs no include folders; an .easy finds its include files in its own
+folder, its chemistry/ subfolder, the folders given with --include and JUICE's include folder.  A missing include
+file stops the preparation.
+
+The idea, the guard against a FACSIMILE folder and the record of the inputs are F. Rohrer's scenario_from_easy.py
+(MCM_SAPHIR_Tool, branch easy-start-gui), adapted to the JUICE package.  No Qt here: gui/easy_run_window.py is the
+window.
+"""
+from __future__ import annotations
+
+import datetime
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+from typing import Callable, Dict, Iterable, List, Optional
+
+from juice.core import scenario_prep as sp
+
+FACSIMILE_MARKERS = (".fac", ".hd", ".out")        # with the stem of the start file: a folder FACSIMILE ran in
+GENERATOR = "juice.core.easy_direct"
+
+
+def sha256(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def find_enz(start_file: str) -> str:
+    """The ENZ of a start file: the one FILES[ENZ] names, else <stem>.enz, else the only .enz of the folder; ''."""
+    from juice.importers.facsimile_import import enz_name_in, find_enz as _find
+    folder = os.path.dirname(os.path.abspath(start_file))
+    stem = os.path.splitext(os.path.basename(start_file))[0]
+    return _find(folder, stem, enz_name_in(start_file))
+
+
+def _is_facsimile_result(path: str) -> bool:
+    try:
+        with open(path, encoding="latin-1") as fh:
+            return "facsimile" in fh.read(400).lower()
+    except OSError:
+        return False
+
+
+def facsimile_files(folder: str, stem: str) -> List[str]:
+    """Files of a FACSIMILE run with this stem in the folder: a JUICE run there would replace its results."""
+    out = [stem + ext for ext in FACSIMILE_MARKERS if os.path.isfile(os.path.join(folder, stem + ext))]
+    cs = os.path.join(folder, stem + ".cs")
+    if os.path.isfile(cs) and _is_facsimile_result(cs):
+        out.append(stem + ".cs")
+    return out
+
+
+def default_out_dir(start_file: str, toml: str = "") -> str:
+    stem = os.path.splitext(os.path.basename(start_file))[0]
+    return os.path.join(sp.project_root(sp.load_paths(toml)), stem)
+
+
+def prepare(start_file: str, out_dir: str = "", enz: str = "", include_dirs: Iterable[str] = (), toml: str = "",
+            solver: Optional[str] = None, kv_pd: bool = True, log: Callable[[str], None] = print) -> Dict:
+    """Copy the start file (.easy or .elog) and its ENZ into `out_dir` and prepare the scenario from the copy.
+    Returns {"json", "out_dir", "stem", "easy", "enz", "summary", "built_from"}.  Raises FileNotFoundError for a
+    missing input or include file, RuntimeError when the run folder is the folder of the original or holds a
+    FACSIMILE run of the same name."""
+    start_file = os.path.abspath(start_file)
+    if not os.path.isfile(start_file):
+        raise FileNotFoundError(start_file)
+    src_dir = os.path.dirname(start_file)
+    stem = os.path.splitext(os.path.basename(start_file))[0]
+    enz = os.path.abspath(enz) if enz else find_enz(start_file)
+    if not enz or not os.path.isfile(enz):
+        raise FileNotFoundError(f"no ENZ file for {os.path.basename(start_file)}: FILES[ENZ] of the file, {stem}.enz and "
+                                f"the folder {src_dir} were tried; name it with --enz")
+    out_dir = os.path.abspath(out_dir or default_out_dir(start_file, toml))
+    if os.path.normcase(out_dir) == os.path.normcase(src_dir):
+        raise RuntimeError(f"The run folder is the folder of {os.path.basename(start_file)} itself. A run writes "
+                           f"{stem}.cs, {stem}.json and the elog files next to its input, so the original folder "
+                           "would be changed: choose another run folder.")
+    there = facsimile_files(out_dir, stem) if os.path.isdir(out_dir) else []
+    if there:
+        raise RuntimeError(f"The run folder {out_dir} holds a FACSIMILE run of the same name ({', '.join(there)}); "
+                           f"the JUICE run would replace {stem}.cs. Choose another run folder.")
+    os.makedirs(out_dir, exist_ok=True)
+    from juice.core.elog_generator import easy_version
+    version = easy_version(src_dir, stem=stem)       # the rule of the EASY that wrote the FACSIMILE run, if there was one
+    easy_copy = os.path.join(out_dir, os.path.basename(start_file))
+    enz_copy = os.path.join(out_dir, os.path.basename(enz))
+    shutil.copy2(start_file, easy_copy)
+    shutil.copy2(enz, enz_copy)
+    log(f"[easy_direct] file  : {start_file}")
+    log(f"[easy_direct] ENZ   : {enz}")
+    log(f"[easy_direct] run in: {out_dir} (copies; the originals are not changed)")
+    extra = [src_dir, os.path.join(src_dir, "chemistry")] + [os.path.abspath(d) for d in include_dirs if d]
+    paths = sp.load_paths(toml)
+    js = sp.prepare_scenario({"easy": easy_copy, "enz": enz_copy}, paths["include_dir"], export_kv_pd=kv_pd,
+                             toml_path=toml, extra_dirs=extra, solver=sp.solver_from_toml(toml, solver),
+                             easy_version=version)
+    with open(js, encoding="utf-8") as fh:
+        cfg = json.load(fh)
+    toml_abs = os.path.abspath(toml) if toml else ""
+    built = {"generator": GENERATOR, "generated": datetime.datetime.now().isoformat(timespec="seconds"),
+             "source": "an existing EASY or elog file, run as it is (not translated into an experiment description)",
+             "start_file": start_file, "start_file_sha256": sha256(start_file),
+             "enz": enz, "enz_sha256": sha256(enz),
+             "toml": toml_abs, "toml_sha256": sha256(toml_abs) if toml_abs and os.path.isfile(toml_abs) else "",
+             "include_dirs": extra + [paths["include_dir"]], "easy_version": version or ""}
+    cfg["built_from"] = built
+    with open(js, "w", encoding="utf-8") as fh:
+        json.dump(cfg, fh, indent=1, default=str)
+    summary = summarize(cfg)
+    for line in summary_lines(summary):
+        log("[easy_direct] " + line)
+    return {"json": js, "out_dir": out_dir, "stem": stem, "easy": easy_copy, "enz": enz_copy, "summary": summary,
+            "built_from": built}
+
+
+def summarize(cfg: Dict) -> Dict:
+    """What the parser made of the file: the numbers a user checks before the run."""
+    def n(key):
+        v = cfg.get(key)
+        return len(v) if hasattr(v, "__len__") else 0
+    return {"reactions": n("custom_reactions") + n("injection_reactions") + n("idl_dilution_reactions") + n("chamber_source_reactions"),
+            "injections": n("burst_injections") + n("continuous_sources"),
+            "held_species": sorted((cfg.get("held_species") or {}).keys()),
+            "enz_columns": sorted((cfg.get("env_map") or {}).keys()),
+            "initial_values": n("initials"), "settings": n("idl_parameters"),
+            "solver": f"{cfg.get('solver_profile', '')} ({cfg.get('solver_method', '')}, rtol {cfg.get('rtol', '')})",
+            "easy_version": cfg.get("easy_version", "")}
+
+
+def summary_lines(s: Dict) -> List[str]:
+    held = s["held_species"]
+    return [f"reactions: {s['reactions']}; settings: {s['settings']}; initial values: {s['initial_values']}",
+            f"injections: {s['injections']}; species held to measurements: {len(held)}" + (f" ({', '.join(held[:12])}{' …' if len(held) > 12 else ''})" if held else ""),
+            f"ENZ columns used: {len(s['enz_columns'])}" + (f" ({', '.join(s['enz_columns'][:20])}{' …' if len(s['enz_columns']) > 20 else ''})" if s["enz_columns"] else ""),
+            f"solver: {s['solver']}; EASY rules: {s['easy_version'] or '6.00 (no .fac/.out next to the file)'}"]
+
+
+def verify(json_path: str) -> List[str]:
+    """Do the files the scenario was built from still match what was recorded?  [] = unchanged."""
+    with open(json_path, encoding="utf-8") as fh:
+        built = json.load(fh).get("built_from") or {}
+    if not built:
+        return ["no record of the inputs (the scenario was not prepared by easy_direct)"]
+    out = []
+    for key in ("start_file", "enz", "toml"):
+        p, h = built.get(key, ""), built.get(key + "_sha256", "")
+        if not p:
+            continue
+        if not os.path.isfile(p):
+            out.append(f"{key} is gone: {p}")
+        elif h and sha256(p) != h:
+            out.append(f"{key} changed since the scenario was prepared: {p}")
+    return out
+
+
+def run(json_path: str, toml: str = "", solver: Optional[str] = None, log: Callable[[str], None] = print) -> int:
+    """Run the solver on a prepared scenario, its output line by line to `log`.  Returns the exit code."""
+    args = [sys.executable, "-u", "-m", "juice.core.scenario_runner", json_path]
+    if toml:
+        args += ["--toml", toml]
+    if solver:
+        args += ["--solver", solver]
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+    proc = subprocess.Popen(args, cwd=sp.HERE, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True, encoding="utf-8", errors="replace", bufsize=1)
+    assert proc.stdout is not None
+    for line in proc.stdout:
+        log(line.rstrip("\n"))
+    return proc.wait()
+
+
+def main(argv=None) -> int:
+    import argparse
+    if sys.platform == "win32" and hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    ap = argparse.ArgumentParser(description="Run an existing EASY or elog file as it is (nothing is translated or rewritten).")
+    ap.add_argument("file", help=".easy or .elog")
+    ap.add_argument("--enz", default="", help="ENZ file (default: FILES[ENZ] of the file, <stem>.enz, the folder's only .enz)")
+    ap.add_argument("--out", default="", help="run folder (default: <output_root>/<stem>); never the folder of the file")
+    ap.add_argument("--include", action="append", default=[], metavar="DIR", help="folder with include files (repeatable; an .elog needs none)")
+    ap.add_argument("-t", "--toml", default="", help="settings file (default: JUICE's settings.toml)")
+    ap.add_argument("--solver", choices=["fast", "precise", "twostep"], default=None, help="solver profile (default: the settings file's)")
+    ap.add_argument("--no-kvpd", action="store_true", help="do not write the reaction rates (.kv, .pd, rate files)")
+    ap.add_argument("--run", action="store_true", help="run the solver after the preparation")
+    a = ap.parse_args(argv)
+    toml = a.toml or sp.pick_toml([])
+    say = lambda s: print(s, flush=True)
+    try:
+        res = prepare(a.file, a.out, a.enz, a.include, toml, a.solver, not a.no_kvpd, log=say)
+    except (FileNotFoundError, RuntimeError) as e:
+        say(f"[easy_direct] NOT PREPARED: {e}")
+        return 2
+    say(f"[easy_direct] scenario: {res['json']}")
+    if not a.run:
+        return 0
+    rc = run(res["json"], toml, a.solver, log=say)
+    say(f"[easy_direct] solver exit code {rc}; results: {os.path.join(res['out_dir'], res['stem'] + '.cs')}")
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

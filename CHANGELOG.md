@@ -4,6 +4,17 @@ One entry per release, newest first. The branch `main` always holds the latest r
 is on the branch `dev`. To update an installation, run `git pull` in the JUICE folder (and `pip install -e .`
 again if the entry says the dependencies changed).
 
+## On `dev`, not yet released
+
+- **Run an EASY or elog file as it is** (Chambers menu, File menu, `python -m juice.core.easy_direct`): a script
+  of your own goes to the solver unchanged, in a copy; the originals are never touched. For files outside the
+  SAPHIR template, which the FACSIMILE import rebuilds into another model (F. Rohrer, with a GECKO-A nonanal
+  experiment; the route follows his `scenario_from_easy.py`).
+- The import dialog says in one sentence when the files it would write differ from yours, and has a button for
+  the route above.
+- The experiment window no longer freezes when the SAPHIR archive drive is mapped but does not answer:
+  the check gives up after two seconds and the archive counts as not there.
+
 ## 1.0.1 — 1 December 2026
 
 Found by F. Rohrer on his first use of 1.0:

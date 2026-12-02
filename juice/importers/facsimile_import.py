@@ -86,6 +86,12 @@ def easy_from_elog(elog_path: str, out_dir: str = "") -> Tuple[str, List[str]]:
     raise PermissionError(f"no folder to write the rebuilt {stem}.easy to")
 
 
+def differences(report: str) -> int:
+    """How many lines of the import's report say that a regenerated file differs from the original ('EASY: …',
+    'ENZ: …', also behind the ⚠ of a note)."""
+    return sum(1 for line in report.splitlines() if re.match(r"^\s*(?:[⚠✖•\-]\s*)?(?:EASY|ENZ):", line))
+
+
 def find_enz(folder: str, stem: str, named: str) -> str:
     """The ENZ to use: the one FILES[ENZ] names, else <stem>.enz, else the only .enz in the folder."""
     for cand in ([named] if named else []) + [stem + ".enz"]:
@@ -435,7 +441,18 @@ if _QT:
             hb.addWidget(self.read_btn); hb.addStretch(); v.addLayout(hb)
             v.addWidget(QLabel("What the import found — ⚠ marks what could not be read back exactly (kept as notes with the experiment)"))
             self.report = QPlainTextEdit(); self.report.setReadOnly(True); v.addWidget(self.report, stretch=1)
+            # What the regenerated files would change, in one sentence, and the way round it (2 Dec 2026, F. Rohrer:
+            # the report listed every difference but drew no conclusion; a script outside the SAPHIR template went on
+            # into the experiment window as if all were fine).
+            self.verdict = QLabel(); self.verdict.setWordWrap(True); self.verdict.setVisible(False)
+            self.verdict.setStyleSheet("color: #a33; font-weight: bold;")
+            v.addWidget(self.verdict)
+            self.run_as_is = ""                              # set by 'Run the file as it is': the caller starts that window
             self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+            self.as_is_btn = self.buttons.addButton("Run the file as it is …", QDialogButtonBox.ButtonRole.ActionRole)
+            self.as_is_btn.setToolTip("Hands the picked file to the solver unchanged: nothing is translated into an "
+                                      "experiment description and written again.")
+            self.as_is_btn.clicked.connect(self._run_as_is)
             self.buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Open in the experiment window")
             self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(False)
             self.buttons.accepted.connect(self._accept); self.buttons.rejected.connect(self.reject); v.addWidget(self.buttons)
@@ -532,6 +549,21 @@ if _QT:
             self._missing = self._missing_includes(spec)
             self.report.setPlainText(self._summary(spec, notes))
             self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(True)
+            self.differences = differences(self.report.toPlainText())
+            if self.differences:
+                self.verdict.setText(
+                    f"The files JUICE would write from this import differ from yours in {self.differences} place(s) "
+                    "(the lines starting with 'EASY:' and 'ENZ:' below; the first value is your file's). A run from the "
+                    "experiment window would therefore not be the model of your file. To run your file unchanged, "
+                    "use 'Run the file as it is'.")
+            self.verdict.setVisible(bool(self.differences))
+
+        def _run_as_is(self):
+            p = self.file.text().strip().strip('"')
+            if not p or not os.path.isfile(p):
+                QMessageBox.warning(self, "Import", "Choose the .easy or .elog file first."); return
+            self.run_as_is = p
+            self.reject()
 
         def _missing_includes(self, spec: ExperimentSpec) -> List[str]:
             """Include files named in the EASY that none of the folders holds (the run would stop on them).

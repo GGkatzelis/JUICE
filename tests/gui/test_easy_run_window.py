@@ -1,0 +1,125 @@
+"""The window that runs an EASY or elog file as it is (gui/easy_run_window.py), opened without a screen, and its
+entry points: the Chambers menu and the import dialog, which now says in one sentence when its regenerated files
+would differ from the user's (F. Rohrer, 2 Dec 2026)."""
+import os
+import shutil
+import time
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest
+from PyQt6.QtCore import QProcess, QSettings
+from PyQt6.QtWidgets import QApplication, QLabel, QMessageBox
+
+import exact_small
+from juice.gui import easy_run_window as erw
+from juice.importers import facsimile_import as fi
+
+HERE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+IDL = os.path.join(HERE, "validation", "IDL Input")
+
+
+@pytest.fixture(scope="module")
+def app():
+    return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture
+def settings(tmp_path, monkeypatch):
+    ini = str(tmp_path / "settings.ini")
+    for module in (erw, fi):
+        monkeypatch.setattr(module, "QSettings", lambda *_a: QSettings(ini, QSettings.Format.IniFormat))
+    return ini
+
+
+def _script(folder):
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, "mine.easy"), "w", encoding="latin-1") as fh:
+        fh.write(exact_small.EASY)
+    with open(os.path.join(folder, "exact_small.enz"), "w", encoding="latin-1") as fh:
+        fh.write(exact_small.enz_text())
+    return os.path.join(folder, "mine.easy")
+
+
+def test_choosing_a_file_fills_the_rest(app, settings, tmp_path):
+    start = _script(str(tmp_path / "original"))
+    w = erw.EasyRunWindow(start, exact_small.TOML)
+    assert os.path.samefile(w.enz.text(), tmp_path / "original" / "exact_small.enz")
+    assert os.path.basename(w.out.text()) == "mine" and os.path.dirname(w.out.text()) != str(tmp_path / "original")
+    assert "an .easy" in w.found.text() and "ENZ found" in w.found.text() and w.dirs.isEnabled()
+    assert [w.solver.itemData(i) for i in range(w.solver.count())] == ["fast", "precise", "twostep"]
+    w.out.setText(str(tmp_path / "run")); w.kvpd.setChecked(False); w.solver.setCurrentIndex(w.solver.findData("precise"))
+    cmd = w.command()
+    assert cmd[0] == start and cmd[cmd.index("--out") + 1] == str(tmp_path / "run") and "--run" in cmd
+    assert cmd[cmd.index("--solver") + 1] == "precise" and "--no-kvpd" in cmd and "--enz" in cmd
+    elog = tmp_path / "x.elog"
+    shutil.copy(os.path.join(IDL, "scene_04", "scene_04.elog"), elog)
+    w.file.setText(str(elog)); w._file_changed(str(elog))
+    assert "an .elog" in w.found.text() and not w.dirs.isEnabled() and "no ENZ found" in w.found.text()
+    assert "--include" not in w.command()
+    w.close()
+
+
+@pytest.mark.slow
+def test_prepare_and_run_from_the_window(app, settings, tmp_path, monkeypatch):
+    started = []
+    monkeypatch.setattr(QMessageBox, "warning", staticmethod(lambda *a, **k: started.append(a[2])))
+    w = erw.EasyRunWindow("", exact_small.TOML)
+    w.start()
+    assert started == ["Choose the .easy or .elog file first."]
+    start = _script(str(tmp_path / "original"))
+    w.file.setText(start); w._file_changed(start)
+    w.out.setText(str(tmp_path / "run")); w.kvpd.setChecked(False)
+    w.start()
+    assert not w.go.isEnabled() and w.stop_btn.isEnabled()
+    limit = time.time() + 300
+    while w._proc.state() != QProcess.ProcessState.NotRunning and time.time() < limit:
+        app.processEvents(); time.sleep(0.05)
+    app.processEvents()
+    assert w.results_btn.isEnabled() and w.status.text().startswith("done: "), w.log.toPlainText()[-2000:]
+    assert os.path.isfile(tmp_path / "run" / "mine.cs") and not os.path.exists(tmp_path / "original" / "mine.cs")
+    log = w.log.toPlainText()
+    assert "[easy_direct] reactions: 8" in log and "[idl_parser]   [OK]" not in log
+    # the run folder of the original itself is refused, with the reason in the log
+    w.out.setText(str(tmp_path / "original")); w.start()
+    limit = time.time() + 120
+    while w._proc.state() != QProcess.ProcessState.NotRunning and time.time() < limit:
+        app.processEvents(); time.sleep(0.05)
+    app.processEvents()
+    assert w.status.text().startswith("✖ not prepared") and "NOT PREPARED" in w.log.toPlainText()
+    w.close()
+
+
+def test_the_chambers_menu_offers_the_route(app, monkeypatch):
+    from juice.gui import juice_start as js
+    menu = js.StartWindow()
+    titles = [c.findChildren(QLabel)[0].text() for c in menu.findChildren(js._Choice)]
+    assert "Run an EASY or elog file as it is" in titles and "Import a FACSIMILE experiment" in titles
+    launched = []
+    monkeypatch.setattr(js, "launch", lambda kind, args=(), toml="": launched.append((kind, list(args))) or True)
+    monkeypatch.setattr(js.QFileDialog, "getOpenFileName", staticmethod(lambda *a, **k: ("C:/x/mine.easy", "")))
+    assert menu._run_easy() is True and launched == [("easy", ["C:/x/mine.easy"])]
+    assert js.SCRIPTS["easy"] == "juice.gui.easy_run_window"
+    menu.close()
+
+
+def test_the_import_dialog_says_when_its_files_would_differ_and_offers_the_route(app, settings, tmp_path):
+    """Until 1.0.1 the report listed every difference between the user's files and the regenerated ones, but no line
+    said what they mean, and the only button led on into the experiment window."""
+    assert fi.differences("x\n⚠ EASY: last-wins differs for A:T: T=INPUT(T) vs T=CONST(T_IN)\nENZ: column qNO differs (max 3)\nRoof open: …") == 2
+    assert fi.differences("my_scene: 2024-08-05\nInjections (3): …") == 0
+    project = tmp_path / "project"; project.mkdir()
+    # a reference scene in the template: nothing differs, no verdict
+    d = fi.ImportDialog(path=os.path.join(IDL, "scene_09", "scene_09.easy"), project_root=str(project),
+                        include_dir=os.path.join(IDL, "include files"))
+    d.read()
+    assert d.differences == 0 and d.verdict.isHidden()
+    # a script outside the template: the verdict, and the button that hands the file on unchanged
+    start = _script(str(tmp_path / "original"))
+    d = fi.ImportDialog(path=start, project_root=str(project), include_dir=os.path.join(IDL, "include files"))
+    d.read()
+    assert d.differences > 0 and not d.verdict.isHidden()
+    assert f"differ from yours in {d.differences} place(s)" in d.verdict.text() and "Run the file as it is" in d.verdict.text()
+    assert d.as_is_btn.text() == "Run the file as it is …"
+    d.as_is_btn.click()
+    assert d.run_as_is == start and d.result() == 0                              # rejected: nothing is imported

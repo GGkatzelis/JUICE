@@ -31,9 +31,9 @@ from PyQt6.QtWidgets import (QApplication, QDialog, QFileDialog, QFrame, QGroupB
 
 HERE = _JUICE_ROOT
 SCRIPTS = {"experiment": "juice.gui.juice_gui", "study": "juice.gui.study_window", "results": "juice.gui.results_viewer",
-           "field": "juice.gui.field_window"}
+           "field": "juice.gui.field_window", "easy": "juice.gui.easy_run_window"}
 WHAT = {"experiment": "the experiment window", "study": "the study window", "results": "the results viewer",
-        "field": "the field window"}
+        "field": "the field window", "easy": "the window that runs an EASY file"}
 
 
 def _toml_args(toml: str) -> list:
@@ -212,6 +212,10 @@ class StartWindow(QWidget):
         self._add(gl, "Import a FACSIMILE experiment", "An experiment modelled with FACSIMILE earlier (its .easy and ENZ, "
                   "e.g. a campaign day) becomes a JUICE experiment: look at it, change it, run it, compare with the FACSIMILE results.",
                   self._import_facsimile)
+        self._add(gl, "Run an EASY or elog file as it is", "A script of your own goes to the solver unchanged: nothing is "
+                  "translated or written again. For files that do not follow the SAPHIR template (the chemistry in the "
+                  "master file, other names for roof and light, species held to measurements).",
+                  self._run_easy)
 
     def _add(self, layout, title, text, slot, primary=False):
         b = _Choice(title, text, primary); b.clicked.connect(lambda: self._go(slot)); layout.addWidget(b)
@@ -232,6 +236,11 @@ class StartWindow(QWidget):
         p, _ = QFileDialog.getOpenFileName(self, "FACSIMILE experiment to import", _start_dir(self.toml),
                                            "FACSIMILE experiment (*.easy *.elog);;All files (*)")
         return launch("experiment", [p], self.toml) if p else None
+
+    def _run_easy(self):
+        p, _ = QFileDialog.getOpenFileName(self, "EASY or elog file to run as it is", _start_dir(self.toml),
+                                           "EASY or elog file (*.easy *.elog);;All files (*)")
+        return launch("easy", [p], self.toml) if p else None
 
     def _open_result(self):
         p = pick_result(self, self.toml)

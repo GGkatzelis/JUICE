@@ -522,7 +522,8 @@ def archive_day_folder(archive_root: str, date: str) -> str:
     try:
         y, m, d = date.split("-")
         p = os.path.join(archive_root, y, m, d)
-        return p if os.path.isdir(p) else ""
+        from juice.core import reachable                  # a network drive that does not answer must not freeze the window
+        return p if reachable.isdir(p) else ""
     except Exception:
         return ""
 

@@ -2456,13 +2456,23 @@ class ExperimentHost:
         return spec
 
     # ── FACSIMILE import ──────────────────────────────────────────────────────
+    def run_easy_as_is(self, path: str = ""):
+        """The window that hands an EASY or elog file to the solver unchanged (gui/easy_run_window.py), in a process
+        of its own: such a run has no experiment description, so it does not pass through the steps of this window."""
+        from juice.gui import juice_start
+        return juice_start.launch("easy", [path] if path else [], getattr(self, "toml_path", ""))
+
     def import_from_facsimile(self, parent=None, path: str = ""):
         """An experiment set up for FACSIMILE (.easy + ENZ) → the pages, with its folder as the project
         folder's sibling: <project>/<name>/ holds the copied ENZ and, after 'Prepare', the generated files."""
         from juice.importers.facsimile_import import ImportDialog
         project = self.page_start.out_edit.text().strip() or self.easy_root
         dlg = ImportDialog(parent or self, path=path, project_root=project, include_dir=self.include_dir)
-        if dlg.exec() != QDialog.DialogCode.Accepted or dlg.result_spec is None:
+        code = dlg.exec()
+        if getattr(dlg, "run_as_is", ""):                 # 'Run the file as it is' in the dialog: no import
+            self.run_easy_as_is(dlg.run_as_is)
+            return
+        if code != QDialog.DialogCode.Accepted or dlg.result_spec is None:
             return
         self.wiki_memory = None
         spec = dlg.result_spec

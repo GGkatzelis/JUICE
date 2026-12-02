@@ -59,3 +59,29 @@ def test_the_project_folder_is_created_and_never_the_reference_scenes(tmp_path, 
     monkeypatch.setattr(os.path, "expanduser", lambda p: str(tmp_path / "home") + p[1:])
     assert sp.project_root({"output_root": str(blocked / "runs")}) == str(tmp_path / "home" / "JUICE runs")
     assert (tmp_path / "home" / "JUICE runs").is_dir()
+
+
+def test_a_network_drive_that_does_not_answer_is_not_waited_for(monkeypatch, capsys):
+    """The SAPHIR archive drive, mapped but unreachable, made os.path.isdir wait for minutes: the experiment window
+    froze when an experiment was loaded, and so did every test that opens it (2 Dec 2026)."""
+    import os
+    import time
+    from juice.core import reachable
+    reachable._silent.clear()
+    asked = []
+
+    def slow_isdir(path):
+        asked.append(path)
+        if path.startswith("Q:"):
+            time.sleep(5.0)
+        return path.endswith("there")
+    monkeypatch.setattr(os.path, "isdir", slow_isdir)
+    t0 = time.monotonic()
+    assert reachable.isdir(r"Q:\archive\2024\07\09", timeout=0.2) is False
+    assert time.monotonic() - t0 < 2.0 and "Q: does not answer" in capsys.readouterr().out
+    assert reachable.isdir(r"Q:\archive\there", timeout=0.2) is False and len(asked) == 1      # not asked again for a while
+    assert reachable.silent_drives() == ("Q:",)
+    assert reachable.isdir(r"C:\somewhere\there") is True and reachable.isdir(r"C:\somewhere\else") is False
+    assert reachable.isdir("") is False
+    assert reachable.isdir(r"Q:\archive\there", timeout=0.2, remember=0.0) is False and len(asked) == 4   # asked again
+    reachable._silent.clear()

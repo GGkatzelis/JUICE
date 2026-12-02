@@ -1,0 +1,229 @@
+"""Run an existing EASY or elog file as it is: the window of core/easy_direct.py.
+
+    python -m juice.gui.easy_run_window [file.easy | file.elog] [--toml FILE]
+
+Pick the file, check the ENZ, the run folder and the solver, press "Prepare and run".  The file goes to the solver
+unchanged (see easy_direct.py); the steps of the experiment window (chemistry, injections, chamber) do not apply to
+such a run, so this window has none of them and shows what the parser found in the file.
+"""
+from __future__ import annotations
+
+import os
+import sys
+
+from PyQt6.QtCore import QProcess, QProcessEnvironment, QSettings, Qt
+from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
+                             QListWidget, QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget)
+
+from juice.core import easy_direct as ed
+from juice.core import scenario_prep as sp
+
+FILE_FILTER = "EASY or elog file (*.easy *.elog);;All files (*)"
+
+
+def _info(text: str) -> QLabel:
+    lab = QLabel(text); lab.setWordWrap(True); lab.setStyleSheet("color: #666;")
+    return lab
+
+
+class EasyRunWindow(QWidget):
+    def __init__(self, path: str = "", toml: str = ""):
+        super().__init__()
+        from juice.gui import juice_theme as theme
+        self.toml = toml or sp.pick_toml([])
+        self.settings = QSettings("JUICE", "JUICE")
+        self._proc = None
+        self._viewers = []
+        self.cs_path = ""
+        self.setWindowTitle("JUICE — run an EASY or elog file as it is"); self.setWindowIcon(theme.app_icon()); self.resize(980, 760)
+        v = QVBoxLayout(self)
+        v.addWidget(_info("The file is given to the solver unchanged: nothing is translated into an experiment description and "
+                          "written again. Use this for a script of your own, also one that does not follow the SAPHIR "
+                          "template. The file and its ENZ are copied into the run folder; the originals are not changed."))
+        g = QGridLayout(); r = 0
+        g.addWidget(QLabel("File"), r, 0)
+        self.file = QLineEdit(); self.file.setPlaceholderText(".easy or .elog (an .elog holds its include files and needs no include folders)")
+        self.file.editingFinished.connect(lambda: self._file_changed(self.file.text()))
+        g.addWidget(self.file, r, 1); b = QPushButton("Browse…"); b.clicked.connect(self._pick_file); g.addWidget(b, r, 2); r += 1
+        g.addWidget(QLabel("ENZ"), r, 0)
+        self.enz = QLineEdit(); self.enz.setPlaceholderText("found from FILES[ENZ] of the file")
+        g.addWidget(self.enz, r, 1); b = QPushButton("Browse…"); b.clicked.connect(self._pick_enz); g.addWidget(b, r, 2); r += 1
+        self.dirs_label = QLabel("Include folders")
+        g.addWidget(self.dirs_label, r, 0, Qt.AlignmentFlag.AlignTop)
+        self.dirs = QListWidget(); self.dirs.setMaximumHeight(70)
+        self.dirs.setToolTip("Searched for the include files of an .easy, after its own folder and before JUICE's include folder.")
+        g.addWidget(self.dirs, r, 1)
+        dv = QVBoxLayout(); b = QPushButton("Add…"); b.clicked.connect(self._add_dir); dv.addWidget(b)
+        b = QPushButton("Remove"); b.clicked.connect(self._remove_dir); dv.addWidget(b); dv.addStretch()
+        g.addLayout(dv, r, 2); r += 1
+        g.addWidget(QLabel("Run folder"), r, 0)
+        self.out = QLineEdit(); self.out.setToolTip("The copies of the file and its ENZ and all results go here. Never the folder of the file itself.")
+        g.addWidget(self.out, r, 1); b = QPushButton("Browse…"); b.clicked.connect(self._pick_out); g.addWidget(b, r, 2); r += 1
+        g.addWidget(QLabel("Solver"), r, 0)
+        row = QHBoxLayout()
+        self.solver = QComboBox()
+        for name, p in sp.solver_profiles(self.toml).items():
+            self.solver.addItem(str(p.get("label", name)), name)
+        i = self.solver.findData(sp.default_profile(self.toml)); self.solver.setCurrentIndex(max(0, i))
+        row.addWidget(self.solver)
+        self.kvpd = QCheckBox("Also write the reaction rates (needed for Process Analysis, Reactivity and Pathways in the viewer)")
+        self.kvpd.setChecked(True); row.addWidget(self.kvpd); row.addStretch()
+        g.addLayout(row, r, 1, 1, 2); r += 1
+        g.setColumnStretch(1, 1)
+        v.addLayout(g)
+        self.found = _info(""); v.addWidget(self.found)
+        h = QHBoxLayout()
+        self.go = QPushButton("Prepare and run"); self.go.setObjectName("primary"); self.go.clicked.connect(self.start)
+        self.stop_btn = QPushButton("Stop"); self.stop_btn.clicked.connect(self.stop); self.stop_btn.setEnabled(False)
+        self.results_btn = QPushButton("Open results"); self.results_btn.clicked.connect(self.open_results); self.results_btn.setEnabled(False)
+        self.status = QLabel("")
+        for w in (self.go, self.stop_btn, self.results_btn):
+            h.addWidget(w)
+        h.addWidget(self.status, stretch=1)
+        v.addLayout(h)
+        self.log = QPlainTextEdit(); self.log.setReadOnly(True); self.log.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        v.addWidget(self.log, stretch=1)
+        for d in self.settings.value("facsimile/include_dirs", [], type=list) or []:   # the folders of the import dialog
+            if d and os.path.isdir(d):
+                self.dirs.addItem(d)
+        if path:
+            self.file.setText(path); self._file_changed(path)
+
+    # ── the choices ──
+    def _start_dir(self) -> str:
+        return str(self.settings.value("facsimile/last_dir", "") or sp.load_paths(self.toml).get("easy_root", ""))
+
+    def _pick_file(self):
+        p, _ = QFileDialog.getOpenFileName(self, "EASY or elog file", os.path.dirname(self.file.text()) or self._start_dir(), FILE_FILTER)
+        if p:
+            self.file.setText(p); self._file_changed(p)
+
+    def _pick_enz(self):
+        p, _ = QFileDialog.getOpenFileName(self, "ENZ file", os.path.dirname(self.file.text()) or self._start_dir(), "ENZ (*.enz);;All files (*)")
+        if p:
+            self.enz.setText(p)
+
+    def _pick_out(self):
+        p = QFileDialog.getExistingDirectory(self, "Run folder", self.out.text() or sp.project_root(sp.load_paths(self.toml)))
+        if p:
+            self.out.setText(p)
+
+    def _add_dir(self):
+        p = QFileDialog.getExistingDirectory(self, "Folder with include files", os.path.dirname(self.file.text()) or self._start_dir())
+        if p and p not in self.include_dirs():
+            self.dirs.addItem(p); self._save_dirs()
+
+    def _remove_dir(self):
+        for it in self.dirs.selectedItems():
+            self.dirs.takeItem(self.dirs.row(it))
+        self._save_dirs()
+
+    def _save_dirs(self):
+        self.settings.setValue("facsimile/include_dirs", self.include_dirs())
+
+    def include_dirs(self) -> list:
+        return [self.dirs.item(i).text() for i in range(self.dirs.count())]
+
+    def _file_changed(self, p: str):
+        p = (p or "").strip().strip('"')
+        if not p or not os.path.isfile(p):
+            self.found.setText("" if not p else f"✖ {p} is not a file"); return
+        self.settings.setValue("facsimile/last_dir", os.path.dirname(p))
+        elog = p.lower().endswith(".elog")
+        self.enz.setText(ed.find_enz(p))
+        self.out.setText(ed.default_out_dir(p, self.toml))
+        for w in (self.dirs_label, self.dirs):
+            w.setEnabled(not elog)
+        from juice.core.elog_generator import easy_version
+        ver = easy_version(os.path.dirname(p), stem=os.path.splitext(os.path.basename(p))[0])
+        parts = [("an .elog: its include files are inside, no folders are searched" if elog else
+                  "an .easy: include files are searched in its folder, the folders above and JUICE's include folder; a missing one stops the preparation"),
+                 f"EASY {ver} rules (from the .fac/.out next to it)" if ver else "no .fac/.out next to it: EASY 6.00 rules",
+                 "ENZ found" if self.enz.text() else "✖ no ENZ found: choose it"]
+        self.found.setText(" · ".join(parts))
+        self.results_btn.setEnabled(False); self.cs_path = ""
+
+    # ── the run ──
+    def command(self) -> list:
+        """The arguments of `python -m juice.core.easy_direct` for the choices of the window."""
+        args = [self.file.text().strip().strip('"'), "--out", self.out.text().strip(), "--toml", self.toml,
+                "--solver", self.solver.currentData(), "--run"]
+        if self.enz.text().strip():
+            args += ["--enz", self.enz.text().strip()]
+        if self.dirs.isEnabled():
+            for d in self.include_dirs():
+                args += ["--include", d]
+        if not self.kvpd.isChecked():
+            args.append("--no-kvpd")
+        return args
+
+    def start(self):
+        p = self.file.text().strip().strip('"')
+        if not p or not os.path.isfile(p):
+            QMessageBox.warning(self, "JUICE", "Choose the .easy or .elog file first."); return
+        if not self.out.text().strip():
+            QMessageBox.warning(self, "JUICE", "Choose the run folder."); return
+        self.log.clear(); self.cs_path = ""
+        self.results_btn.setEnabled(False); self.go.setEnabled(False); self.stop_btn.setEnabled(True)
+        self.status.setText("preparing and running …")
+        self._proc = QProcess(self)
+        env = QProcessEnvironment.systemEnvironment()
+        env.insert("PYTHONIOENCODING", "utf-8"); env.insert("PYTHONUTF8", "1")
+        self._proc.setProcessEnvironment(env)
+        self._proc.setWorkingDirectory(sp.HERE)
+        self._proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        self._proc.readyReadStandardOutput.connect(self._on_output)
+        self._proc.finished.connect(self._on_finished)
+        self._proc.start(sys.executable, ["-u", "-m", "juice.core.easy_direct"] + self.command())
+
+    def stop(self):
+        if self._proc is not None and self._proc.state() != QProcess.ProcessState.NotRunning:
+            self._proc.kill()
+
+    def _on_output(self):
+        text = bytes(self._proc.readAllStandardOutput()).decode("utf-8", errors="replace")
+        for line in text.splitlines():
+            if "[idl_parser]   [OK]" in line:               # one line per reaction: tens of thousands for a large file
+                continue
+            self.log.appendPlainText(line)
+            if line.startswith("[easy_direct] ") and ":" in line and not line.startswith("[easy_direct] solver exit"):
+                self.status.setText(line[len("[easy_direct] "):][:160])
+
+    def _on_finished(self, code, _status):
+        self.go.setEnabled(True); self.stop_btn.setEnabled(False)
+        stem = os.path.splitext(os.path.basename(self.file.text().strip().strip('"')))[0]
+        cs = os.path.join(self.out.text().strip(), stem + ".cs")
+        if code == 0 and os.path.isfile(cs):
+            self.cs_path = cs
+            self.results_btn.setEnabled(True)
+            self.status.setText(f"done: {cs}")
+        elif code == 2:
+            self.status.setText("✖ not prepared: see the line 'NOT PREPARED' in the log")
+        else:
+            self.status.setText(f"✖ the run ended with exit code {code}: see the log")
+
+    def open_results(self):
+        if self.cs_path:
+            p = QProcess(self); p.start(sys.executable, ["-m", "juice.gui.results_viewer", self.cs_path, "--toml", self.toml])
+            self._viewers.append(p)
+
+    def closeEvent(self, e):
+        self.stop()
+        super().closeEvent(e)
+
+
+def main(argv=None) -> int:
+    argv = list(sys.argv if argv is None else argv)
+    from juice.gui import juice_theme as theme
+    toml = sp.pick_toml(argv)
+    skip = {i + 1 for i, a in enumerate(argv) if a in ("-t", "--toml")}
+    files = [a for i, a in enumerate(argv[1:], 1) if i not in skip and not a.startswith("-")]
+    theme.taskbar_identity()
+    app = QApplication(argv); theme.apply_theme(app)
+    w = EasyRunWindow(files[0] if files else "", toml)
+    w.show(); theme.force_taskbar_icon(w)
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

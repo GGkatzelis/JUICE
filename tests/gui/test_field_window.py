@@ -33,7 +33,7 @@ def test_first_choice_leads_to_todays_chamber_menu(app, calls):
     assert first.titles() == ["Chambers", "Field"]
     menu = first.open_menu(js.StartWindow)
     assert first.open_menu(js.StartWindow) is menu          # a second click brings the open menu to the front
-    assert _titles(menu) == ["New experiment", "Open a saved experiment", "New study", "Import a FACSIMILE experiment",
+    assert _titles(menu) == ["New experiment", "Open a saved experiment", "New study", "Import a FACSIMILE experiment", "Run an EASY or elog file as it is",
                              "Results of one experiment", "Results of a study"]
     menu.close()
 
