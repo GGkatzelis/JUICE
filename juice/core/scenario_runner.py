@@ -1276,11 +1276,15 @@ class ScenarioRunner:
         # start of every ENZ row and kept constant within the row, as FACSIMILE does for a
         # species that is also a parameter.  {species index: (name, compiled expression)}
         self._held = {}
+        self._held_text = {}            # species index -> the expression as written (messages)
+        self._held_reported = False     # the first values are printed once
+        self._held_log = {}             # model time of a settings snapshot -> held values used from then on
         _upper_idx = {s.upper(): i for s, i in self.solver.species_to_idx.items()}
         for _hn, _hx in (self.cfg.get('held_species') or {}).items():
             if _hn.upper() in _upper_idx:
                 self._held[_upper_idx[_hn.upper()]] = (self.solver.species[_upper_idx[_hn.upper()]],
                                                        compile(str(_hx), '<held>', 'eval'))
+                self._held_text[_upper_idx[_hn.upper()]] = str(_hx)
         if self._held:
             print(f"  [HELD] {len(self._held)} species held to the ENZ: "
                   + ", ".join(n for n, _c in self._held.values()))
@@ -1798,8 +1802,16 @@ class ScenarioRunner:
             _snap_pre_keys = set(ctx_s)          # keys written before the species (ENZ data, T, M, math names)
             _y_list = [float(_v) for _v in y_state] if not _snap_fast else np.asarray(y_state, dtype=np.float64).tolist()
             ctx_s.update(zip(_species_names, _y_list))
-            # Held species: their value for this row, from the ENZ (ctx_s holds every column) and M
+            # Held species: their value for this row.  An expression that names only what is known here (ENZ
+            # columns, T, M, species) is evaluated now, as before.  One that names a setting
+            # (NO_in = INPUT(M_NO); GNO = CONST(NO_in*1e-9*M)) is evaluated after the settings pass below: until
+            # 2026-12-03 such a name was not found here, counted as 0, and the species was held at 0 without a
+            # message while the output showed the value of the setting.
+            _held_late = []
             for _hi, (_hname, _hcode) in self._held.items():
+                if not all(dict.__contains__(ctx_s, _n) for _n in _hcode.co_names):
+                    _held_late.append(_hi)
+                    continue
                 try:
                     _hv = max(float(eval(_hcode, globals(), ctx_s)), 0.0)
                 except Exception:
@@ -1887,6 +1899,37 @@ class ScenarioRunner:
                             _ordered=self._s_vec_ordered)
                         ctx_s.update(_bctx(self._s_vec, _c_vec, self._enz_vec))
                     ctx_s['O1D'] = float(_pss_o1d(ctx_s))
+            # Held species whose expression names a setting: now that the settings of this row are known.  A name
+            # is looked up as written and in upper case (the settings are kept in upper case); a name that is
+            # nowhere, or a value that is not a number, stops the run.
+            for _hi in _held_late:
+                _hname, _hcode = self._held[_hi]
+                _hloc = {}
+                for _n in _hcode.co_names:
+                    if dict.__contains__(ctx_s, _n):
+                        _hloc[_n] = ctx_s[_n]
+                    elif dict.__contains__(ctx_s, _n.upper()):
+                        _hloc[_n] = ctx_s[_n.upper()]
+                    else:
+                        raise RuntimeError(
+                            f"{_hname} = CONST({self._held_text[_hi]}) holds the species {_hname} to a value, but "
+                            f"'{_n}' in it is neither a setting, a column of the ENZ file nor a species.  The run "
+                            f"is stopped: the species would be calculated with 0.")
+                _hv = float(eval(_hcode, {"__builtins__": {}}, _hloc))
+                if not np.isfinite(_hv):
+                    raise RuntimeError(
+                        f"{_hname} = CONST({self._held_text[_hi]}) is not a number ({_hv}) at model time "
+                        f"{t_abs:.1f} s.  The run is stopped.")
+                _hv = max(_hv, 0.0)
+                y_state[_hi] = _hv
+                ctx_s[_hname] = _hv
+            if self._held:                       # what the calculation uses from this time on (read at the export)
+                self._held_log[float(t_abs)] = [float(y_state[_hi]) for _hi in self._held]
+            if self._held and not self._held_reported:
+                self._held_reported = True
+                for _hi, (_hname, _hcode) in self._held.items():
+                    print(f"  [HELD] {_hname} = CONST({self._held_text[_hi]}): first value used in the calculation "
+                          f"{float(y_state[_hi]):.6e} cm-3")
             _s_snap.clear()
             _s_snap.update(ctx_s)
             _snap_active.clear()
@@ -3507,6 +3550,44 @@ class ScenarioRunner:
                 # keep the convention above: those of the interval that ends at the row)
                 _eval_ctx[_MODEL_TIME] = self.sol.t - float(getattr(self, '_t_first', self.sol.t[0]))
 
+            _held_warned = set()
+
+            def _held_columns():
+                """A held species is written with the value the calculation used.  The setting of the same name,
+                evaluated again for the output, is what the loop above put into the column; it is compared with
+                the values recorded at every settings snapshot (self._held_log).  Where they agree (1e-6) the
+                column stays as it is; where not, the recorded values replace it and a warning names the species:
+                the output never shows a value the calculation did not use."""
+                _log = getattr(self, '_held_log', None)
+                if not _log or not getattr(self, '_held', None):
+                    return
+                _ts = np.array(sorted(_log), dtype=np.float64)
+                _vals = np.array([_log[_t] for _t in _ts], dtype=np.float64)
+                _t_out = np.asarray(self.sol.t, dtype=np.float64)
+                if len(_t_out) != len(df):
+                    return
+                # the value of an output row is the one in force during the interval that ends at the row:
+                # the last snapshot before the output time (the first snapshot for the first row)
+                _ix = np.maximum(np.searchsorted(_ts, _t_out, side='left') - 1, 0)
+                for _j, (_hi, (_hname, _hc)) in enumerate(self._held.items()):
+                    if _hname not in df.columns:
+                        continue
+                    _used = _vals[_ix, _j]
+                    _shown = np.asarray(df[_hname], dtype=np.float64)
+                    if _shown.shape == _used.shape and np.allclose(_shown, _used, rtol=1e-6, atol=0.0):
+                        continue
+                    df[_hname] = _used
+                    _eval_ctx[_hname] = _used
+                    if _hname not in _held_warned:
+                        _held_warned.add(_hname)
+                        with np.errstate(all='ignore'):
+                            _rel = np.abs(_shown - _used) / np.maximum(np.abs(_used), np.abs(_shown))
+                        _rel = np.where(np.isfinite(_rel), _rel, 0.0)
+                        _w = int(np.argmax(_rel))
+                        print(f"  [HELD] WARNING: {_hname} = CONST({self._held_text[_hi]}) evaluated for the output "
+                              f"differs from the value the calculation used (row {_w}: {_shown[_w]:.6e} against "
+                              f"{_used[_w]:.6e} cm-3).  The output shows the value that was used.")
+
             def _eval_svec_export():
                 for _entry in self._s_vec_ordered:
                     _input_col = getattr(_entry, '_input_col', None)
@@ -3529,6 +3610,7 @@ class ScenarioRunner:
                                 df[_entry.name] = _result   # synthetic entries: ODE only, not in cs
                     except Exception:
                         pass
+                _held_columns()
             _eval_svec_export()
         else:
             # Non-ELOG mode: old 3-pass var_assignments loop.
