@@ -162,8 +162,8 @@ columns.
   rebuilding the files from the template. Its dialog compares the rebuilt files with yours; when they differ
   it says so in one red sentence above the buttons, and then this route is the one that runs your file.
 - **What you choose:** the file (`.easy` or `.elog`), its ENZ (found from `FILES[ENZ]`), include folders (for an
-  `.easy`; an `.elog` holds its include files), the run folder, the solver profile, and whether the reaction
-  rates are written.
+  `.easy`; an `.elog` holds its include files), the run folder, the solver profile, whether the reaction
+  rates are written, the kind of result files, and whether the OH reactivity is written as a column.
 - **Include folders without picking them:** a line `;EASY_DIR=dir1;dir2` in the `.easy` names folders for its
   include files (a comment for EASY and FACSIMILE; names that are not absolute are relative to the folder of
   the `.easy`), and so does the environment variable `EASY_DIR` (folders separated by `;`). The search order
@@ -171,9 +171,27 @@ columns.
   JUICE's include folder; every folder below them is searched too, and the first hit is taken. The log lists
   every include file with the folder it came from and says when the same name exists in another folder. The
   import of a FACSIMILE experiment uses the same folders.
-- **Where it runs:** the file and its ENZ are copied into the run folder (`runs/<name>` unless you choose
-  another). The originals are never changed, the folder of the original is refused as run folder, and so is a
-  folder that holds a FACSIMILE run of the same name.
+- **Result files:** *Text files* are `<name>.cs`, `.kv` and `.pd` as before. *One compact file* writes the same
+  three tables into `<name>.cs.h5` (HDF5, one block per column, numbers with 7 digits) and no text files; a
+  large run is then written in a fraction of the time and space, and one column is read without reading the
+  rest. *Both* writes both. The viewer opens either kind, and everything that reads a `.cs`, `.kv` or `.pd` in
+  JUICE finds the table in the `.cs.h5` under the name of the text file. Programs outside JUICE, and the
+  comparison with FACSIMILE, need the text files; `python -m juice.core.juice_h5 convert <name>.cs` makes the
+  compact file from text files afterwards. From code or a scenario file the option is `output_format`
+  (`cs`, `h5`, `both`).
+- **OH reactivity as a column:** with the box ticked the results get a column `KOH` (1/s): the sum over the
+  reactions of OH of rate constant × the other reactants, at every output time, from the same rate constants as
+  the rate files (it equals the column `kOH` of the `.pd`). It needs no rate files. The OH radical is the species
+  `OH`, or `GHO` in a script with GECKO-A names; the option `koh_species` names another one. Option: `koh_column`.
+- **Species held to measurements:** a species defined by `X = CONST(...)` from an ENZ column is not integrated
+  but held to that value in every row, also when the value comes through a setting of its own name
+  (`NO_in = INPUT(M_NO)`, `NO = CONST(NO_in*1e-9*M)`). The log names the first value used for each
+  (`[HELD] ...`), and the results show the value the calculation used.
+- **Where it runs:** in the folder of the file, as with EASY: a scenario folder holds the `.easy` and the ENZ,
+  and all output appears next to them. When you choose another run folder, the file and its ENZ are copied
+  into it. The file and its ENZ are never changed. A folder that holds a FACSIMILE run of the same name is
+  refused as run folder (the results have the same file names); when that is the folder of the file, the
+  window proposes `runs/<name>`.
 - **What you see:** what the parser found in the file (reactions, injections, species held to measurements,
   ENZ columns used), the solver's log, and *Open results* when the run is done. When FACSIMILE results (`.cs`)
   lie next to the original file, *Compare with FACSIMILE* sets the two runs against each other; its report is

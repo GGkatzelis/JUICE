@@ -360,14 +360,29 @@ class OverviewTab(QWidget):
             y = y / df["M"].values.astype(float) * 1e9
         return df.index.values.astype(float), y
 
+    def _has_koh(self):
+        """The OH reactivity of the model is there: column KOH of the results (run option koh_column) or the .pd
+        table (a text file, or inside the <stem>.cs.h5)."""
+        try:
+            if "KOH" in self.v.df.columns:
+                return True
+            from juice.core import juice_h5 as _h5
+            return _h5.available(os.path.splitext(self.v.csv_path)[0] + ".pd")
+        except Exception:
+            return False
+
     def _koh_model(self):
-        """kOH from the .pd file next to the result (Σ k·[X]) if present."""
+        """kOH of the model (Σ k·[X]): the column KOH of the results if the run wrote it, else the .pd table."""
         if getattr(self, "_koh_cache", None) is not None:
             return self._koh_cache
         self._koh_cache = (None, None)
         try:
+            if "KOH" in self.v.df.columns:
+                self._koh_cache = (self.v.df.index.values.astype(float), self.v.df["KOH"].values.astype(float))
+                return self._koh_cache
+            from juice.core import juice_h5 as _h5
             p = os.path.splitext(self.v.csv_path)[0] + ".pd"
-            if os.path.isfile(p):
+            if _h5.available(p):
                 t, cols = ep.read_columns(p, ["kOH"])           # only that column, not the whole file
                 if "kOH" in cols:
                     self._koh_cache = ((t + ep.ENZ_EPOCH_UNIX - self.v._midnight_unix) / 3600.0, cols["kOH"])
@@ -479,7 +494,7 @@ class OverviewTab(QWidget):
             kind = ep.OBS_MAP[k][5]
             out.append(dict(title=k, species=[k], kind=kind, obs=[k], log=False, needs_obs=True, cols=2))
             out.append(dict(title=f"{k}: model vs {ep.OBS_MAP[k][4]}", species=[k], kind=kind, obs=[k], log=False, scatter11=True, needs_obs=True, cols=2))
-        if os.path.isfile(os.path.splitext(self.v.csv_path)[0] + ".pd"):
+        if self._has_koh():
             out.append(dict(title="OH reactivity", species=[], kind="s-1", obs=["kOH"], log=False, koh=True, needs_obs=True, cols=2))
             out.append(dict(title="kOH: model vs LP-LIF", species=[], kind="s-1", obs=["kOH"], log=False, scatter11=True, koh=True, needs_obs=True, cols=2))
         return out
@@ -487,7 +502,7 @@ class OverviewTab(QWidget):
     def page_residuals(self):
         out = [dict(title=f"{k}: model − measurement", species=[k], kind=ep.OBS_MAP[k][5], obs=[k], log=False, residual=True, needs_obs=True)
                for k in self._measured_species()]
-        if os.path.isfile(os.path.splitext(self.v.csv_path)[0] + ".pd"):
+        if self._has_koh():
             out.append(dict(title="kOH: model − measurement", species=[], kind="s-1", obs=["kOH"], log=False, residual=True, koh=True, needs_obs=True))
         return out
 

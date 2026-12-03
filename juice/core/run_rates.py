@@ -96,6 +96,8 @@ class RunRates:
                 "Run the experiment again with 'Also write the reaction rates …' ticked on the Run step "
                 "(from code: kv_pd=True).")
         cs = os.path.splitext(npz[:-len("_kinetics.npz")] + ".cs")[0] + ".cs"
+        if not os.path.isfile(cs) and os.path.isfile(cs + ".h5"):      # output_format = h5: the results are in <stem>.cs.h5
+            cs = cs + ".h5"
         if os.path.isfile(cs) and os.path.getmtime(npz) < os.path.getmtime(cs) - 5.0:
             raise RatesMissing(
                 f"{os.path.basename(npz)} is older than {os.path.basename(cs)}: the rates are those of an earlier run "

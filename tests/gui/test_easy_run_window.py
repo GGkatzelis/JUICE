@@ -45,13 +45,24 @@ def test_choosing_a_file_fills_the_rest(app, settings, tmp_path):
     start = _script(str(tmp_path / "original"))
     w = erw.EasyRunWindow(start, exact_small.TOML)
     assert os.path.samefile(w.enz.text(), tmp_path / "original" / "exact_small.enz")
-    assert os.path.basename(w.out.text()) == "mine" and os.path.dirname(w.out.text()) != str(tmp_path / "original")
+    assert w.out.text() == str(tmp_path / "original")            # the folder of the file, as with EASY
+    assert "runs in the folder of the file" in w.found.text()
     assert "an .easy" in w.found.text() and "ENZ found" in w.found.text() and w.dirs.isEnabled()
+    # a reference scene lies next to its FACSIMILE run: the window proposes another run folder and says why
+    w.file.setText(os.path.join(IDL, "scene_04", "scene_04.easy")); w._file_changed(w.file.text())
+    assert os.path.basename(w.out.text()) == "scene_04" and w.out.text() != os.path.join(IDL, "scene_04")
+    assert "a FACSIMILE run of the same name is in the folder of the file (scene_04.fac, scene_04.out, scene_04.cs)" in w.found.text()
+    w.file.setText(start); w._file_changed(start)
     assert [w.solver.itemData(i) for i in range(w.solver.count())] == ["fast", "precise", "twostep"]
     w.out.setText(str(tmp_path / "run")); w.kvpd.setChecked(False); w.solver.setCurrentIndex(w.solver.findData("precise"))
     cmd = w.command()
     assert cmd[0] == start and cmd[cmd.index("--out") + 1] == str(tmp_path / "run") and "--run" in cmd
     assert cmd[cmd.index("--solver") + 1] == "precise" and "--no-kvpd" in cmd and "--enz" in cmd
+    # result files and the OH reactivity column: text files and no column unless chosen
+    assert "--output" not in cmd and "--koh" not in cmd
+    w.output.setCurrentIndex(w.output.findData("h5")); w.koh.setChecked(True)
+    cmd = w.command()
+    assert cmd[cmd.index("--output") + 1] == "h5" and "--koh" in cmd
     elog = tmp_path / "x.elog"
     shutil.copy(os.path.join(IDL, "scene_04", "scene_04.elog"), elog)
     w.file.setText(str(elog)); w._file_changed(str(elog))
@@ -80,8 +91,9 @@ def test_prepare_and_run_from_the_window(app, settings, tmp_path, monkeypatch):
     assert os.path.isfile(tmp_path / "run" / "mine.cs") and not os.path.exists(tmp_path / "original" / "mine.cs")
     log = w.log.toPlainText()
     assert "[easy_direct] reactions: 8" in log and "[idl_parser]   [OK]" not in log
-    # the run folder of the original itself is refused, with the reason in the log
-    w.out.setText(str(tmp_path / "original")); w.start()
+    # a run folder that holds a FACSIMILE run of the same name is refused, with the reason in the log
+    fac = tmp_path / "facsimile_run"; fac.mkdir(); (fac / "mine.out").write_text("* Facsimile-Output / EASY Ver. 6.00\n")
+    w.out.setText(str(fac)); w.start()
     limit = time.time() + 120
     while w._proc.state() != QProcess.ProcessState.NotRunning and time.time() < limit:
         app.processEvents(); time.sleep(0.05)
@@ -101,6 +113,41 @@ def test_the_chambers_menu_offers_the_route(app, monkeypatch):
     assert menu._run_easy() is True and launched == [("easy", ["C:/x/mine.easy"])]
     assert js.SCRIPTS["easy"] == "juice.gui.easy_run_window"
     menu.close()
+
+
+def test_names_that_differ_only_in_case_are_shown_above_the_log(app, settings, tmp_path):
+    """A GECKO-A script written with GECKO-A's own codes has thousands of such pairs, and 'p = INPUT(p)' next to
+    'P = CONST(1013.)' changes the air density: one red text above the log, not 5000 lines in it."""
+    class Out:
+        def __init__(self, text): self.text = text
+        def readAllStandardOutput(self): return self.text.encode("utf-8")
+    w = erw.EasyRunWindow(_script(str(tmp_path / "original")), exact_small.TOML)
+    assert w.notice.isHidden()
+    pairs = "".join(f"[scenario_prep] WARNING: G{i}A and G{i}a — FACSIMILE keeps these as different species, JUICE as one (G{i}A)\n" for i in range(25))
+    w._proc = Out(pairs + "[scenario_prep] WARNING: P, M, T: the script writes 'p' in lower case (defined in 'p = INPUT(p)'). EASY keeps …\n"
+                  "[idl_parser] done\n")
+    w._on_output()
+    assert not w.notice.isHidden() and "25 name(s) are written in more than one case" in w.notice.text()
+    assert "P, M, T: the script writes 'p' in lower case" in w.notice.text()
+    log = w.log.toPlainText()
+    assert log.count("keeps these as different species") == 10 and "more names of this kind" in log and "[idl_parser] done" in log
+    w._proc = None
+    w.close()
+
+
+def test_the_experiment_step_has_the_button_next_to_the_import(app, monkeypatch):
+    """The route was only in the File menu of the experiment window; the user looked for it where the import is,
+    in the row 'Start from' of step 1 (F. Rohrer, 2 Dec 2026)."""
+    from PyQt6.QtWidgets import QPushButton
+    from juice.gui import juice_gui, juice_start as js
+    launched = []
+    monkeypatch.setattr(js, "launch", lambda kind, args=(), toml="": launched.append((kind, list(args))) or True)
+    w = juice_gui.JuiceWindow("")
+    row = [b.text() for b in w.page_start.findChildren(QPushButton)]
+    assert row.index("Run an EASY or elog file as it is …") == row.index("Import a FACSIMILE experiment …") + 1
+    w.page_start.run_as_is_btn.click()
+    assert launched == [("easy", [])]                 # the window of the route, in a process of its own; it asks for the file
+    w.close()
 
 
 def test_the_import_dialog_says_when_its_files_would_differ_and_offers_the_route(app, settings, tmp_path):

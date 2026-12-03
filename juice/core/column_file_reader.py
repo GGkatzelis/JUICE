@@ -235,6 +235,14 @@ def load_column_file(path: str, index_col: int = 0,
       - ENZ (COLUMN headers + &&&& + space-separated data)
       - Old JUICE CSV (# comment + CSV data, no COLUMN headers)
     """
+    _low = str(path).lower()
+    if _low.endswith(('.h5', '.cs', '.kv', '.pd')) or '::' in str(path):
+        # JUICE-H5 run file (juice_h5.py): 'run.cs.h5' = table cs, 'run.cs.h5::pd' = table pd; a text path whose
+        # .cs.h5 exists and whose text file is missing or older is read from the h5 as well
+        from juice.core import juice_h5
+        _f, _grp = juice_h5.redirect(path)
+        if _grp is not None or _f.lower().endswith('.h5'):
+            return juice_h5.load_frame(_f, _grp or 'cs')
     fmt = detect_format(path)
     if fmt == 'juice_new':
         return _read_juice_new(path, index_col, comment)

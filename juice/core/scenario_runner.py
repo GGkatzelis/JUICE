@@ -1276,11 +1276,15 @@ class ScenarioRunner:
         # start of every ENZ row and kept constant within the row, as FACSIMILE does for a
         # species that is also a parameter.  {species index: (name, compiled expression)}
         self._held = {}
+        self._held_text = {}            # species index -> the expression as written (messages)
+        self._held_reported = False     # the first values are printed once
+        self._held_log = {}             # model time of a settings snapshot -> held values used from then on
         _upper_idx = {s.upper(): i for s, i in self.solver.species_to_idx.items()}
         for _hn, _hx in (self.cfg.get('held_species') or {}).items():
             if _hn.upper() in _upper_idx:
                 self._held[_upper_idx[_hn.upper()]] = (self.solver.species[_upper_idx[_hn.upper()]],
                                                        compile(str(_hx), '<held>', 'eval'))
+                self._held_text[_upper_idx[_hn.upper()]] = str(_hx)
         if self._held:
             print(f"  [HELD] {len(self._held)} species held to the ENZ: "
                   + ", ".join(n for n, _c in self._held.values()))
@@ -1808,8 +1812,16 @@ class ScenarioRunner:
             _snap_pre_keys = set(ctx_s)          # keys written before the species (ENZ data, T, M, math names)
             _y_list = [float(_v) for _v in y_state] if not _snap_fast else np.asarray(y_state, dtype=np.float64).tolist()
             ctx_s.update(zip(_species_names, _y_list))
-            # Held species: their value for this row, from the ENZ (ctx_s holds every column) and M
+            # Held species: their value for this row.  An expression that names only what is known here (ENZ
+            # columns, T, M, species) is evaluated now, as before.  One that names a setting
+            # (NO_in = INPUT(M_NO); GNO = CONST(NO_in*1e-9*M)) is evaluated after the settings pass below: until
+            # 2026-12-03 such a name was not found here, counted as 0, and the species was held at 0 without a
+            # message while the output showed the value of the setting.
+            _held_late = []
             for _hi, (_hname, _hcode) in self._held.items():
+                if not all(dict.__contains__(ctx_s, _n) for _n in _hcode.co_names):
+                    _held_late.append(_hi)
+                    continue
                 try:
                     _hv = max(float(eval(_hcode, globals(), ctx_s)), 0.0)
                 except Exception:
@@ -1897,6 +1909,37 @@ class ScenarioRunner:
                             _ordered=self._s_vec_ordered)
                         ctx_s.update(_bctx(self._s_vec, _c_vec, self._enz_vec))
                     ctx_s['O1D'] = float(_pss_o1d(ctx_s))
+            # Held species whose expression names a setting: now that the settings of this row are known.  A name
+            # is looked up as written and in upper case (the settings are kept in upper case); a name that is
+            # nowhere, or a value that is not a number, stops the run.
+            for _hi in _held_late:
+                _hname, _hcode = self._held[_hi]
+                _hloc = {}
+                for _n in _hcode.co_names:
+                    if dict.__contains__(ctx_s, _n):
+                        _hloc[_n] = ctx_s[_n]
+                    elif dict.__contains__(ctx_s, _n.upper()):
+                        _hloc[_n] = ctx_s[_n.upper()]
+                    else:
+                        raise RuntimeError(
+                            f"{_hname} = CONST({self._held_text[_hi]}) holds the species {_hname} to a value, but "
+                            f"'{_n}' in it is neither a setting, a column of the ENZ file nor a species.  The run "
+                            f"is stopped: the species would be calculated with 0.")
+                _hv = float(eval(_hcode, {"__builtins__": {}}, _hloc))
+                if not np.isfinite(_hv):
+                    raise RuntimeError(
+                        f"{_hname} = CONST({self._held_text[_hi]}) is not a number ({_hv}) at model time "
+                        f"{t_abs:.1f} s.  The run is stopped.")
+                _hv = max(_hv, 0.0)
+                y_state[_hi] = _hv
+                ctx_s[_hname] = _hv
+            if self._held:                       # what the calculation uses from this time on (read at the export)
+                self._held_log[float(t_abs)] = [float(y_state[_hi]) for _hi in self._held]
+            if self._held and not self._held_reported:
+                self._held_reported = True
+                for _hi, (_hname, _hcode) in self._held.items():
+                    print(f"  [HELD] {_hname} = CONST({self._held_text[_hi]}): first value used in the calculation "
+                          f"{float(y_state[_hi]):.6e} cm-3")
             _s_snap.clear()
             _s_snap.update(ctx_s)
             _snap_active.clear()
@@ -3533,6 +3576,44 @@ class ScenarioRunner:
                 # keep the convention above: those of the interval that ends at the row)
                 _eval_ctx[_MODEL_TIME] = self.sol.t - float(getattr(self, '_t_first', self.sol.t[0]))
 
+            _held_warned = set()
+
+            def _held_columns():
+                """A held species is written with the value the calculation used.  The setting of the same name,
+                evaluated again for the output, is what the loop above put into the column; it is compared with
+                the values recorded at every settings snapshot (self._held_log).  Where they agree (1e-6) the
+                column stays as it is; where not, the recorded values replace it and a warning names the species:
+                the output never shows a value the calculation did not use."""
+                _log = getattr(self, '_held_log', None)
+                if not _log or not getattr(self, '_held', None):
+                    return
+                _ts = np.array(sorted(_log), dtype=np.float64)
+                _vals = np.array([_log[_t] for _t in _ts], dtype=np.float64)
+                _t_out = np.asarray(self.sol.t, dtype=np.float64)
+                if len(_t_out) != len(df):
+                    return
+                # the value of an output row is the one in force during the interval that ends at the row:
+                # the last snapshot before the output time (the first snapshot for the first row)
+                _ix = np.maximum(np.searchsorted(_ts, _t_out, side='left') - 1, 0)
+                for _j, (_hi, (_hname, _hc)) in enumerate(self._held.items()):
+                    if _hname not in df.columns:
+                        continue
+                    _used = _vals[_ix, _j]
+                    _shown = np.asarray(df[_hname], dtype=np.float64)
+                    if _shown.shape == _used.shape and np.allclose(_shown, _used, rtol=1e-6, atol=0.0):
+                        continue
+                    df[_hname] = _used
+                    _eval_ctx[_hname] = _used
+                    if _hname not in _held_warned:
+                        _held_warned.add(_hname)
+                        with np.errstate(all='ignore'):
+                            _rel = np.abs(_shown - _used) / np.maximum(np.abs(_used), np.abs(_shown))
+                        _rel = np.where(np.isfinite(_rel), _rel, 0.0)
+                        _w = int(np.argmax(_rel))
+                        print(f"  [HELD] WARNING: {_hname} = CONST({self._held_text[_hi]}) evaluated for the output "
+                              f"differs from the value the calculation used (row {_w}: {_shown[_w]:.6e} against "
+                              f"{_used[_w]:.6e} cm-3).  The output shows the value that was used.")
+
             def _eval_svec_export():
                 for _entry in self._s_vec_ordered:
                     _input_col = getattr(_entry, '_input_col', None)
@@ -3555,6 +3636,7 @@ class ScenarioRunner:
                                 df[_entry.name] = _result   # synthetic entries: ODE only, not in cs
                     except Exception:
                         pass
+                _held_columns()
             _eval_svec_export()
         else:
             # Non-ELOG mode: old 3-pass var_assignments loop.
@@ -3648,22 +3730,123 @@ class ScenarioRunner:
             except Exception:
                 pass
 
+        # OH reactivity [s-1] as a column of the .cs (option koh_column): the sum over the reactions that consume OH
+        # of k x the other reactants, from the same rate constants as the rate files, so the same numbers as the
+        # column kOH of the .pd.  It needs no .kv / .pd: without the rate files only the rate constants of the
+        # reactions of OH are kept.  The rate constants are then evaluated before the .cs is written.
+        _want_rates = bool(self.cfg.get('export_kv_pd', False))
+        _kin = None
+        if _as_bool(self.cfg.get('koh_column'), False):
+            try:
+                _t0_koh = time.time()
+                _kin = self._kinetics_compute(df, koh_only=not _want_rates)
+                if _kin.get('koh') is not None:
+                    import warnings as _w
+                    with _w.catch_warnings():              # one more column on a table of many: no advice needed
+                        _w.simplefilter('ignore')
+                        df['KOH'] = _kin['koh']
+                    print(f"  [KOH] OH reactivity of {_kin['oh_name']} ({_kin['n_oh']} reactions) written as column KOH "
+                          f"of the results ({time.time() - _t0_koh:.0f} s)")
+                else:
+                    print("  [KOH] not written: neither OH nor GHO is a species of this mechanism "
+                          "(option koh_species names the OH radical of the script)")
+            except Exception as _e_koh:
+                print(f"  [KOH] not written: {type(_e_koh).__name__}: {_e_koh}")
+                _kin = None
+
         out_path = os.path.join(self.root, f"{self._stem}.cs")
-        _write_csv(out_path, df, _juice_header(self._stem, getattr(self, '_ode_backend', 'python')), file_type='cs')
-        print(f"  ... Saved to {out_path}")
+        if self._out_fmt() in ('h5', 'both'):
+            self._h5_write('cs', df, fresh=True)
+        if self._out_fmt() != 'h5':
+            _write_csv(out_path, df, _juice_header(self._stem, getattr(self, '_ode_backend', 'python')), file_type='cs')
+            print(f"  ... Saved to {out_path}")
+        else:
+            out_path = os.path.join(self.root, f"{self._stem}.cs.h5")
+            print("  ... text .cs not written (output_format = h5)")
 
         # Export kv/pd only when requested ("export_kv_pd" in the scenario JSON: the Run step's
         # "Also write the reaction rates and production/loss budgets" box, run_benchmark.py --kv-pd)
-        if self.cfg.get('export_kv_pd', False):
-            self._export_kinetics(df)
+        if _want_rates:
+            if _kin is None or _kin.get('koh_only'):
+                _kin = self._kinetics_compute(df)
+            self._kinetics_write(df, _kin)
         else:
             print("  (kv/pd export skipped — tick 'Also write the reaction rates and production/loss "
                   "budgets' on the Run step, or set \"export_kv_pd\": true in the scenario JSON)")
 
         return out_path
 
+    def _out_fmt(self):
+        """output_format: cs = text .cs/.kv/.pd (default), h5 = <stem>.cs.h5 only, both"""
+        v = str(self.cfg.get('output_format', 'cs')).strip().lower()
+        return v if v in ('cs', 'h5', 'both') else 'cs'
+
+    def _h5_write(self, group, frame=None, fresh=False, names=None, block=None):
+        """One table of the run into <stem>.cs.h5 (juice_h5.py: one block per column, float32 unless h5_dtype = float64,
+        zlib only with h5_compress).  Group cs gets kind / nC / formula per column from the species tables.
+        The table is a DataFrame (index = time), or `names` with a function block(a, b) that returns the columns
+        a..b-1 as an (n_t, b - a) array: the rate tables of a large mechanism (hundreds of thousands of columns)
+        are then written from the arrays, without a DataFrame of that width."""
+        import glob as _glob
+        from juice.core import juice_h5 as _h5
+        path = os.path.join(self.root, f"{self._stem}.cs.h5")
+        if frame is not None:
+            names = [str(c) for c in frame.columns]
+            block = lambda a, b: frame.iloc[:, a:b].values
+            _time = frame.index.values
+        else:
+            names = [str(c) for c in names]
+            _time = np.asarray(self.sol.t, dtype=np.float64)
+        kind = nC = formula = None
+        _tsvs = []
+        if group == 'cs':
+            _dirs = {self.root, os.path.dirname(str(self.cfg.get('elog_path') or '')) or self.root}
+            _tsvs = [os.path.join(self.root, f"{self._stem}.species.tsv")] + sorted(
+                p for d in _dirs for p in _glob.glob(os.path.join(d, '*species*.tsv')))
+            try:
+                kind, nC, formula = _h5.species_arrays(names, getattr(self.solver, 'species', []), _tsvs)
+            except Exception as _e_sp:
+                print(f"  [h5] formulas not stored: {type(_e_sp).__name__}: {_e_sp}")
+                kind = nC = formula = None
+        _dt = 'float64' if str(self.cfg.get('h5_dtype', 'float32')).lower() == 'float64' else 'float32'
+        _opts = {k: self.cfg.get(k) for k in ('solver_method', 'rtol', 'ode_backend', 'ode_threads', 'live_settings',
+                                               'koh_column', 'output_format', 'h5_dtype', 'h5_compress')
+                 if self.cfg.get(k) is not None}
+        _t0 = time.time()
+        _h5.write_table(path, group, _time, names, block, dtype=_dt,
+                        compress=_as_bool(self.cfg.get('h5_compress'), False), kind=kind, nC=nC, formula=formula,
+                        attrs={'scenario': self._stem},
+                        root_attrs=({'header': _juice_header(self._stem, getattr(self, '_ode_backend', 'python')),
+                                     'options': _opts} if group == 'cs' else None),
+                        fresh=fresh, log=print)
+        print(f"  ... h5 {group}: {len(names)} columns -> {path} ({time.time() - _t0:.0f} s, {_dt})")
+        if group == 'cs':                      # the complete species tables the run used (juice_h5.add_species_table)
+            try:
+                _h5.add_species_table(path, _tsvs, names, log=print)
+            except Exception as _e_sp:
+                print(f"  [h5] species table not stored: {type(_e_sp).__name__}: {_e_sp}")
+
+    def _oh_species(self):
+        """Name of the OH radical among the integrated species: option koh_species, else OH, else GHO (GECKO-A
+        names carry the phase letter: gas-phase HO).  None when the mechanism has none of them."""
+        names = set(self.solver.species)
+        want = str(self.cfg.get('koh_species') or '').strip().upper()
+        for n in ([want] if want else ['OH', 'GHO']):
+            if n in names:
+                return n
+        return None
+
     def _export_kinetics(self, df):
+        """The rate files of a run: rate constants and turnovers at every output time (_kinetics_compute), written
+        as <stem>_kinetics.npz, <stem>_reactions.csv, .kv and .pd (_kinetics_write)."""
+        self._kinetics_write(df, self._kinetics_compute(df))
+
+    def _kinetics_compute(self, df, koh_only=False):
         """Re-evaluate all reaction rate constants and turnovers at every output timestep.
+
+        koh_only: only the OH reactivity is wanted (option koh_column without the rate files).  The rate constants
+        are evaluated in the same way, but only those of the reactions that consume OH are kept and no turnovers
+        are calculated.  Returns a dict for _kinetics_write; 'koh' = OH reactivity [s-1] or None.
 
         Design for speed:
         - All env time series pre-extracted as numpy arrays (one vectorized call each).
@@ -3678,12 +3861,19 @@ class ScenarioRunner:
         - simulation_reactions.csv : human-readable reaction manifest
         M is already in simulation_results.csv.
         """
-        print("\n>>> [DATA] Computing reaction kinetics (k-values + turnovers)...")
+        print("\n>>> [DATA] Computing reaction kinetics (k-values + turnovers)..." if not koh_only else
+              "\n>>> [DATA] Computing the rate constants of the reactions of OH (OH reactivity)...")
         n_t   = len(self.sol.t)
         n_rxn = len(self.mechanism.reactions)
 
         _species_names = list(self.solver.species)
         _compute_rates = self._compute_rates_fn
+        # reactions that consume OH (for the OH reactivity)
+        _oh_name = self._oh_species()
+        _oh_idx = _species_names.index(_oh_name) if _oh_name else -1
+        _oh_rx = [i for i, rxn in enumerate(self.mechanism.reactions)
+                  if _oh_idx >= 0 and any(r['idx'] == _oh_idx for r in getattr(rxn, 'reactants_parsed', []))]
+        _oh_rx_arr = np.array(_oh_rx, dtype=np.int64)
 
         # ── PRE-EXTRACT: species concentrations as contiguous numpy matrix ─────────
         # df[col].iloc[t_i] in a loop is ~100× slower than numpy indexing.
@@ -3747,7 +3937,7 @@ class ScenarioRunner:
         # contain scalar math (exp, KMT functions, etc.).  Everything else is
         # optimised: numpy indexing instead of pandas, pre-extracted arrays instead
         # of repeated interpolation calls.
-        k_arr  = np.zeros((n_t, n_rxn), dtype=np.float64)
+        k_arr  = np.zeros((n_t, len(_oh_rx) if koh_only else n_rxn), dtype=np.float64)
         _k_loc = np.zeros(n_rxn)
 
         for t_i in range(n_t):
@@ -3814,7 +4004,7 @@ class ScenarioRunner:
                     _o1d_pss_arr[t_i] = ctx['O1D']
 
             _eval_rates_full(_compute_rates, self.mechanism.reactions, ctx, _k_loc)
-            k_arr[t_i] = _k_loc
+            k_arr[t_i] = _k_loc[_oh_rx_arr] if koh_only else _k_loc
 
             # Collect effective env-reactant values from the fully-evaluated ctx.
             # This is the same context used for k, so v = k × reactants is always
@@ -3824,6 +4014,37 @@ class ScenarioRunner:
 
             if (t_i + 1) % 400 == 0 or t_i == n_t - 1:
                 print(f"  ... k-values {t_i + 1}/{n_t}")
+
+        # ── OH REACTIVITY ─────────────────────────────────────────────────────────
+        # kOH = Σ k_i × [non-OH ODE reactants] × [env reactants]  (s⁻¹)
+        # Computed without [OH] in the product → valid even when [OH] = 0 (dark phase).
+        _kOH_arr = np.zeros(n_t, dtype=np.float64) if _oh_idx >= 0 else None
+        for _n, i in enumerate(_oh_rx):
+            rxn = self.mechanism.reactions[i]
+            _ki = k_arr[:, _n if koh_only else i].copy()
+            _valid = True
+            for r in getattr(rxn, 'reactants_parsed', []):
+                if r['idx'] == _oh_idx:
+                    continue  # skip OH itself
+                _ci = _sp_idx_map.get(_species_names[r['idx']])
+                if _ci is None:
+                    _valid = False; break
+                _yc = y_matrix[:, _ci]
+                _ki *= _yc if r['coeff'] == 1.0 else _yc ** r['coeff']
+            if _valid:
+                for r in getattr(rxn, 'reactants_env', []):
+                    _ec = _eff_env_arrs.get(r['name'])
+                    if _ec is None:
+                        if r['name'] == 'M':
+                            _ec = M_arr
+                        else:
+                            _valid = False; break
+                    _ecv = np.maximum(_ec, 0.0)
+                    _ki *= _ecv if r['coeff'] == 1.0 else _ecv ** r['coeff']
+            if _valid:
+                _kOH_arr += _ki
+        if koh_only:
+            return {'koh': _kOH_arr, 'koh_only': True, 'oh_name': _oh_name, 'n_oh': len(_oh_rx)}
 
         # ── VECTORISED TURNOVER COMPUTATION ───────────────────────────────────────
         # v[t,i] = k[t,i] * prod_j( y[t,j]^c_j ) * prod_e( env[t,e]^c_e )
@@ -3865,6 +4086,15 @@ class ScenarioRunner:
                     v_arr[:, i] *= np.maximum(env_col, 0.0) ** r['coeff']
 
         np.nan_to_num(v_arr, nan=0.0, posinf=0.0, neginf=0.0, copy=False)
+        return {'koh': _kOH_arr, 'koh_only': False, 'oh_name': _oh_name, 'n_oh': len(_oh_rx),
+                'k_arr': k_arr, 'v_arr': v_arr}
+
+    def _kinetics_write(self, df, kin):
+        """Write the rate files from the arrays of _kinetics_compute: <stem>_kinetics.npz and <stem>_reactions.csv
+        (what the viewer reads), and the .kv / .pd tables (text, or groups of the .cs.h5 with output_format h5)."""
+        k_arr, v_arr = kin['k_arr'], kin['v_arr']
+        n_t, n_rxn = k_arr.shape
+        _kOH_arr = kin.get('koh')
 
         # ── BUILD REACTION MANIFEST ───────────────────────────────────────────────
         rxn_labels    = []
@@ -3906,9 +4136,21 @@ class ScenarioRunner:
             kv_cols[f"k_{hdr}"] = k_arr[:, i]
             kv_cols[f"v_{hdr}"] = v_arr[:, i]
         kv_path = os.path.join(self.root, f"{self._stem}.kv")
-        _write_csv(kv_path, pd.DataFrame(kv_cols).set_index('TIME_s'),
-                   _juice_header(self._stem, getattr(self, '_ode_backend', 'python')), file_type='kv')
-        print(f"  ... kv saved to {kv_path}")
+        if self._out_fmt() in ('h5', 'both'):
+            # columns k_R00000, v_R00000, k_R00001, ... straight from the two arrays
+            def _kv_block(a, b):
+                _j = np.arange(a, b)
+                _o = np.empty((n_t, b - a), dtype=np.float64)
+                _ev = (_j % 2) == 0
+                _o[:, _ev] = k_arr[:, _j[_ev] // 2]
+                _o[:, ~_ev] = v_arr[:, _j[~_ev] // 2]
+                return _o
+            self._h5_write('kv', names=[c for c in kv_cols if c != 'TIME_s'], block=_kv_block)
+        if self._out_fmt() != 'h5':
+            _write_csv(kv_path, pd.DataFrame(kv_cols).set_index('TIME_s'),
+                       _juice_header(self._stem, getattr(self, '_ode_backend', 'python')), file_type='kv')
+            print(f"  ... kv saved to {kv_path}")
+        del kv_cols
 
         # ── PD: production and destruction rates per species ──────────────────────
         print("  ... computing pd (production + destruction per species)...")
@@ -3917,45 +4159,14 @@ class ScenarioRunner:
         P_arr = np.zeros((n_t, n_sp), dtype=np.float64)
         D_arr = np.zeros((n_t, n_sp), dtype=np.float64)
 
-        # kOH = Σ k_i × [non-OH ODE reactants] × [env reactants]  (s⁻¹)
-        # Computed without [OH] in the product → valid even when [OH] = 0 (dark phase).
-        _oh_idx = _species_list.index('OH') if 'OH' in _species_list else -1
-        _kOH_arr = np.zeros(n_t, dtype=np.float64) if _oh_idx >= 0 else None
-
+        # the OH reactivity (kin['koh']) comes from _kinetics_compute: the same sum as before, also for a mechanism
+        # whose OH radical has another name (GECKO-A: GHO)
         for i, rxn in enumerate(self.mechanism.reactions):
             v_i = v_arr[:, i]
             for prod in getattr(rxn, 'products_parsed', []):
                 P_arr[:, prod['idx']] += v_i * prod['coeff']
             for react in getattr(rxn, 'reactants_parsed', []):
                 D_arr[:, react['idx']] += v_i * react['coeff']
-
-            # kOH: only for reactions where OH is an ODE reactant
-            if _kOH_arr is not None:
-                _oh_reacts = [r for r in getattr(rxn, 'reactants_parsed', [])
-                              if r['idx'] == _oh_idx]
-                if _oh_reacts:
-                    _ki = k_arr[:, i].copy()
-                    _valid = True
-                    for r in getattr(rxn, 'reactants_parsed', []):
-                        if r['idx'] == _oh_idx:
-                            continue  # skip OH itself
-                        _ci = _sp_idx_map.get(_species_list[r['idx']])
-                        if _ci is None:
-                            _valid = False; break
-                        _yc = y_matrix[:, _ci]
-                        _ki *= _yc if r['coeff'] == 1.0 else _yc ** r['coeff']
-                    if _valid:
-                        for r in getattr(rxn, 'reactants_env', []):
-                            _ec = _eff_env_arrs.get(r['name'])
-                            if _ec is None:
-                                if r['name'] == 'M':
-                                    _ec = M_arr
-                                else:
-                                    _valid = False; break
-                            _ecv = np.maximum(_ec, 0.0)
-                            _ki *= _ecv if r['coeff'] == 1.0 else _ecv ** r['coeff']
-                    if _valid:
-                        _kOH_arr += _ki
 
         pd_cols = {'TIME_s': self.sol.t}
         for j, sp in enumerate(_species_list):
@@ -3964,9 +4175,14 @@ class ScenarioRunner:
         if _kOH_arr is not None:
             pd_cols['kOH'] = _kOH_arr  # Σ k_i × [X_i] s⁻¹, ohne [OH]
         pd_path = os.path.join(self.root, f"{self._stem}.pd")
-        _write_csv(pd_path, pd.DataFrame(pd_cols).set_index('TIME_s'),
-                   _juice_header(self._stem, getattr(self, '_ode_backend', 'python')), file_type='pd')
-        print(f"  ... pd saved to {pd_path}")
+        if self._out_fmt() in ('h5', 'both'):
+            _pd_names = [c for c in pd_cols if c != 'TIME_s']
+            self._h5_write('pd', names=_pd_names,
+                           block=lambda a, b: np.column_stack([pd_cols[c] for c in _pd_names[a:b]]))
+        if self._out_fmt() != 'h5':
+            _write_csv(pd_path, pd.DataFrame(pd_cols).set_index('TIME_s'),
+                       _juice_header(self._stem, getattr(self, '_ode_backend', 'python')), file_type='pd')
+            print(f"  ... pd saved to {pd_path}")
 
     def _show_results(self, out_path):
         # Launch viewer only when explicitly requested (--gui flag from FR_GUI).

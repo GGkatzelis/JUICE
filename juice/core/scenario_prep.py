@@ -260,13 +260,32 @@ def prepare_scenario(res: dict, include_dir: str, export_kv_pd: bool = True, tom
     if missing:
         raise FileNotFoundError(f"include file(s) not found: {', '.join(missing)} (searched {', '.join(d for d in dirs if d)}); "
                                 f"the experiment's chemistry folder may be missing or incomplete - write the experiment again")
-    from juice.core.elog_generator import case_variants
+    # Species that differ only in case (GECKO-A codes written as they are): EASY keeps them apart, JUICE reads names
+    # without regard to case.  In JUICE's own two elog files the spellings with a lower-case letter get a name of
+    # their own (x -> _X, the rule of gecko_to_easy.py); the script of the user is not touched.  Until JUICE keeps the
+    # case itself (F. Rohrer, 3 Dec 2026: a colleague's GECKO-A nonanal script, 4998 pairs merged into one each).
+    from juice.core.elog_generator import case_variants, species_case_map, apply_case_map, make_canonical_elog
+    case_names = species_case_map(raw)
+    if case_names:
+        n_raw = apply_case_map(raw, case_names)
+        # the canonical file again, from the renamed one: its 'last definition wins' compares names without regard to
+        # case, and had taken the rate constants of 'A + GDK901o' and 'A + GDK901O' for two definitions of one
+        canon = make_canonical_elog(raw, output_path=canon, function_scope=scope)
+        a, b = next(iter(case_names.items()))
+        print(f"[scenario_prep] {len(case_names)} species are written like another one but for upper and lower case. "
+              f"They are kept apart, as in EASY: in JUICE's files and in the output a lower-case letter x reads _X "
+              f"('{a}' is '{b}'; {n_raw} places). Your script is not changed.")
     for name, spellings in case_variants(raw).items():
         print(f"[scenario_prep] WARNING: {' and '.join(spellings)} — FACSIMILE keeps these as different species, "
               f"JUICE as one ({name})")
+    from juice.core.elog_generator import physical_case_warnings
+    for text in physical_case_warnings(raw):             # after the list above, which can have thousands of lines
+        print(f"[scenario_prep] WARNING: {text}")
     cfg = parse_idl_easy(canon, enz_path=res["enz"], chemistry_folder=out, include_fallbacks=dirs[1:])
     cfg.update({"folder": out, "enz_path": res["enz"], "elog_path": canon, "export_kv_pd": bool(export_kv_pd),
                 "easy_version": easy_version or "", "function_scope": scope})
+    if case_names:
+        cfg["case_names"] = case_names                   # {name in the script: name in JUICE's files and output}
     cfg.update(solver if solver is not None else solver_from_toml(toml_path))
     name = os.path.splitext(os.path.basename(res["easy"]))[0]
     path = os.path.join(out, name + ".json")

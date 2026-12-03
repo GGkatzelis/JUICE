@@ -10,9 +10,14 @@ master file, other names for roof and light, injection columns that carry amount
 (F. Rohrer, 2 Dec 2026, on JUICE 1.0.1 with a GECKO-A nonanal experiment).
 
 What happens:
-  1. the start file and its ENZ are COPIED into the run folder (--out, default <output_root>/<stem>); the originals
-     are never changed and nothing is written next to them;
-  2. the copy is prepared as every run is (scenario_prep.prepare_scenario: EASY -> elog -> scenario JSON), with the
+  1. the run folder (--out) is by default the folder of the file, as with EASY and FACSIMILE: a scenario folder holds
+     the .easy and the .enz, and all output appears there (F. Rohrer, 2 Dec 2026: the first version refused the
+     folder of the file always; the reason for a refusal is only a FACSIMILE run of the same name, whose <stem>.cs
+     a run of JUICE would replace).  The file and its ENZ are never changed.  When another run folder is chosen,
+     both are COPIED into it and the folder of the file stays as it was.  A folder that holds a FACSIMILE run of
+     the same name is refused as run folder; when that is the folder of the file, the default is
+     <output_root>/<stem>;
+  2. the file is prepared as every run is (scenario_prep.prepare_scenario: EASY -> elog -> scenario JSON), with the
      EASY version rule of the .fac / .out next to the original;
   3. the scenario records what it was built from (files with their SHA-256), so verify() can tell later whether an
      input changed;
@@ -39,7 +44,8 @@ from typing import Callable, Dict, Iterable, List, Optional
 
 from juice.core import scenario_prep as sp
 
-FACSIMILE_MARKERS = (".fac", ".hd", ".out")        # with the stem of the start file: a folder FACSIMILE ran in
+FACSIMILE_MARKERS = (".sav", ".fac", ".hd", ".out")   # with the stem of the start file: a folder EASY / FACSIMILE ran in
+#   (.sav is written first, before the deck; while EASY still sorts a large mechanism none of them exists yet)
 GENERATOR = "juice.core.easy_direct"
 
 
@@ -77,16 +83,22 @@ def facsimile_files(folder: str, stem: str) -> List[str]:
 
 
 def default_out_dir(start_file: str, toml: str = "") -> str:
+    """Where a file runs when nothing is chosen: its own folder (the scenario folder, as with EASY), unless a
+    FACSIMILE run of the same name is there; then <output_root>/<stem>."""
+    src_dir = os.path.dirname(os.path.abspath(start_file))
     stem = os.path.splitext(os.path.basename(start_file))[0]
-    return os.path.join(sp.project_root(sp.load_paths(toml)), stem)
+    if not facsimile_files(src_dir, stem):
+        return src_dir
+    return os.path.abspath(os.path.join(sp.project_root(sp.load_paths(toml)), stem))
 
 
 def prepare(start_file: str, out_dir: str = "", enz: str = "", include_dirs: Iterable[str] = (), toml: str = "",
             solver: Optional[str] = None, kv_pd: bool = True, log: Callable[[str], None] = print) -> Dict:
-    """Copy the start file (.easy or .elog) and its ENZ into `out_dir` and prepare the scenario from the copy.
-    Returns {"json", "out_dir", "stem", "easy", "enz", "summary", "built_from"}.  Raises FileNotFoundError for a
-    missing input or include file, RuntimeError when the run folder is the folder of the original or holds a
-    FACSIMILE run of the same name."""
+    """Prepare the scenario of the start file (.easy or .elog) in `out_dir`: in the folder of the file itself
+    (nothing is copied, the output appears next to it), or in another folder, into which the file and its ENZ are
+    copied first.  Returns {"json", "out_dir", "stem", "easy", "enz", "in_place", "summary", "built_from"}.  Raises
+    FileNotFoundError for a missing input or include file, RuntimeError when the run folder holds a FACSIMILE run
+    of the same name."""
     start_file = os.path.abspath(start_file)
     if not os.path.isfile(start_file):
         raise FileNotFoundError(start_file)
@@ -97,28 +109,31 @@ def prepare(start_file: str, out_dir: str = "", enz: str = "", include_dirs: Ite
         raise FileNotFoundError(f"no ENZ file for {os.path.basename(start_file)}: FILES[ENZ] of the file, {stem}.enz and "
                                 f"the folder {src_dir} were tried; name it with --enz")
     out_dir = os.path.abspath(out_dir or default_out_dir(start_file, toml))
-    if os.path.normcase(out_dir) == os.path.normcase(src_dir):
-        raise RuntimeError(f"The run folder is the folder of {os.path.basename(start_file)} itself. A run writes "
-                           f"{stem}.cs, {stem}.json and the elog files next to its input, so the original folder "
-                           "would be changed: choose another run folder.")
+    in_place = os.path.normcase(out_dir) == os.path.normcase(src_dir)
     there = facsimile_files(out_dir, stem) if os.path.isdir(out_dir) else []
     if there:
-        raise RuntimeError(f"The run folder {out_dir} holds a FACSIMILE run of the same name ({', '.join(there)}); "
-                           f"the JUICE run would replace {stem}.cs. Choose another run folder.")
+        raise RuntimeError(f"The run folder {out_dir} {'(the folder of the file) ' if in_place else ''}holds a FACSIMILE "
+                           f"run of the same name ({', '.join(there)}); the JUICE run would replace {stem}.cs. "
+                           "Choose another run folder.")
     os.makedirs(out_dir, exist_ok=True)
     from juice.core.elog_generator import easy_version
     version = easy_version(src_dir, stem=stem)       # the rule of the EASY that wrote the FACSIMILE run, if there was one
-    easy_copy = os.path.join(out_dir, os.path.basename(start_file))
-    enz_copy = os.path.join(out_dir, os.path.basename(enz))
-    shutil.copy2(start_file, easy_copy)
-    shutil.copy2(enz, enz_copy)
     log(f"[easy_direct] file  : {start_file}")
     log(f"[easy_direct] ENZ   : {enz}")
-    log(f"[easy_direct] run in: {out_dir} (copies; the originals are not changed)")
+    if in_place:                                      # the scenario folder: output next to the input, as EASY does
+        easy_copy, enz_copy = start_file, enz
+        log(f"[easy_direct] run in: {out_dir} (the folder of the file: nothing is copied, the output appears next to it)")
+    else:
+        easy_copy = os.path.join(out_dir, os.path.basename(start_file))
+        enz_copy = os.path.join(out_dir, os.path.basename(enz))
+        shutil.copy2(start_file, easy_copy)
+        shutil.copy2(enz, enz_copy)
+        log(f"[easy_direct] run in: {out_dir} (copies; the folder of the file is not changed)")
     named = sp.easy_dirs(start_file)                   # ';EASY_DIR=' lines of the file, then the environment variable
     if named:
         log(f"[easy_direct] EASY_DIR: {'; '.join(named)}")
-    extra = [src_dir, os.path.join(src_dir, "chemistry")] + named + [os.path.abspath(d) for d in include_dirs if d]
+    extra = (([] if in_place else [src_dir, os.path.join(src_dir, "chemistry")]) + named
+             + [os.path.abspath(d) for d in include_dirs if d])
     extra = [d for i, d in enumerate(extra) if d not in extra[:i]]
     paths = sp.load_paths(toml)
     js = sp.prepare_scenario({"easy": easy_copy, "enz": enz_copy}, paths["include_dir"], export_kv_pd=kv_pd,
@@ -140,8 +155,8 @@ def prepare(start_file: str, out_dir: str = "", enz: str = "", include_dirs: Ite
     summary["includes"] = includes_used(os.path.join(out_dir, stem + "_juice.elog"), extra + [paths["include_dir"]])
     for line in summary_lines(summary) + include_lines(summary["includes"]):
         log("[easy_direct] " + line)
-    return {"json": js, "out_dir": out_dir, "stem": stem, "easy": easy_copy, "enz": enz_copy, "summary": summary,
-            "built_from": built}
+    return {"json": js, "out_dir": out_dir, "stem": stem, "easy": easy_copy, "enz": enz_copy, "in_place": in_place,
+            "summary": summary, "built_from": built}
 
 
 def summarize(cfg: Dict) -> Dict:
@@ -222,13 +237,26 @@ def verify(json_path: str) -> List[str]:
     return out
 
 
-def run(json_path: str, toml: str = "", solver: Optional[str] = None, log: Callable[[str], None] = print) -> int:
-    """Run the solver on a prepared scenario, its output line by line to `log`.  Returns the exit code."""
+def result_file(out_dir: str, stem: str) -> str:
+    """The results of a run: <stem>.cs, or <stem>.cs.h5 when the run wrote only that (output format h5)."""
+    cs = os.path.join(out_dir, stem + ".cs")
+    h5 = cs + ".h5"
+    if os.path.isfile(h5) and (not os.path.isfile(cs) or os.path.getmtime(h5) > os.path.getmtime(cs)):
+        return h5
+    return cs
+
+
+def run(json_path: str, toml: str = "", solver: Optional[str] = None, log: Callable[[str], None] = print,
+        options: Optional[Dict] = None) -> int:
+    """Run the solver on a prepared scenario, its output line by line to `log`.  `options` are run options for this
+    run only (output_format, koh_column, …: the runner's --set).  Returns the exit code."""
     args = [sys.executable, "-u", "-m", "juice.core.scenario_runner", json_path]
     if toml:
         args += ["--toml", toml]
     if solver:
         args += ["--solver", solver]
+    for k, v in (options or {}).items():
+        args += ["--set", f"{k}={v}"]
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
     proc = subprocess.Popen(args, cwd=sp.HERE, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True, encoding="utf-8", errors="replace", bufsize=1)
@@ -245,11 +273,15 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Run an existing EASY or elog file as it is (nothing is translated or rewritten).")
     ap.add_argument("file", help=".easy or .elog")
     ap.add_argument("--enz", default="", help="ENZ file (default: FILES[ENZ] of the file, <stem>.enz, the folder's only .enz)")
-    ap.add_argument("--out", default="", help="run folder (default: <output_root>/<stem>); never the folder of the file")
+    ap.add_argument("--out", default="", help="run folder (default: the folder of the file; <output_root>/<stem> when a FACSIMILE run of the same name is there)")
     ap.add_argument("--include", action="append", default=[], metavar="DIR", help="folder with include files (repeatable; an .elog needs none)")
     ap.add_argument("-t", "--toml", default="", help="settings file (default: JUICE's settings.toml)")
     ap.add_argument("--solver", choices=["fast", "precise", "twostep"], default=None, help="solver profile (default: the settings file's)")
     ap.add_argument("--no-kvpd", action="store_true", help="do not write the reaction rates (.kv, .pd, rate files)")
+    ap.add_argument("--output", choices=["text", "h5", "both"], default="text",
+                    help="result files: text = .cs/.kv/.pd (default); h5 = one compact <stem>.cs.h5 that holds the "
+                         "three tables; both")
+    ap.add_argument("--koh", action="store_true", help="write the OH reactivity as column KOH of the results")
     ap.add_argument("--run", action="store_true", help="run the solver after the preparation")
     a = ap.parse_args(argv)
     toml = a.toml or sp.pick_toml([])
@@ -262,8 +294,13 @@ def main(argv=None) -> int:
     say(f"[easy_direct] scenario: {res['json']}")
     if not a.run:
         return 0
-    rc = run(res["json"], toml, a.solver, log=say)
-    say(f"[easy_direct] solver exit code {rc}; results: {os.path.join(res['out_dir'], res['stem'] + '.cs')}")
+    options = {}
+    if a.output != "text":
+        options["output_format"] = a.output
+    if a.koh:
+        options["koh_column"] = "true"
+    rc = run(res["json"], toml, a.solver, log=say, options=options)
+    say(f"[easy_direct] solver exit code {rc}; results: {result_file(res['out_dir'], res['stem'])}")
     return rc
 
 

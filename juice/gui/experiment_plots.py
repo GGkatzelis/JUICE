@@ -391,6 +391,11 @@ def read_columns(path: str, names: List[str]) -> Tuple[np.ndarray, Dict[str, np.
     A 47 MB .pd with 3800 columns gives its kOH column in ~0.3 s instead of 2 s."""
     import re as _re
     from juice.core.column_file_reader import _parse_column_defs
+    if str(path).lower().endswith(('.h5', '.cs', '.kv', '.pd')) or '::' in str(path):
+        from juice.core import juice_h5 as _h5          # JUICE-H5: one read per column (also for a .cs/.kv/.pd path
+        _f, _g = _h5.redirect(path)                      # whose table is in <stem>.cs.h5)
+        if _g is not None or _f.lower().endswith('.h5'):
+            return _h5.read_columns(_f, names, _g or 'cs')
     cols = _parse_column_defs(path)
     idx = {n: i for i, n in enumerate(cols)}
     want = [(n, idx[n]) for n in names if n in idx]

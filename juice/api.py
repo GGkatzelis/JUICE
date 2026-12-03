@@ -176,7 +176,14 @@ RUN_OPTIONS = {"live_settings": "True (default): settings that depend on species
                                "at every step of the solver; False: held for an output step, as EASY <= 6.00",
                "ode_threads": "cores for the reaction kernels of mechanisms with at least ode_threads_min_reactions",
                "ode_threads_min_reactions": "below this many reactions one core is used (default 20000)",
-               "atol_floor": "absolute tolerance floor in molecules cm-3 (default 100)"}
+               "atol_floor": "absolute tolerance floor in molecules cm-3 (default 100)",
+               "output_format": "cs (default): text .cs/.kv/.pd; h5: one compact <name>.cs.h5 that holds the three "
+                                "tables (one block per column, float32); both.  The viewer and the readers find a "
+                                "table in the .cs.h5 under the name of its text file",
+               "h5_dtype": "float32 (default) or float64 for the .cs.h5",
+               "h5_compress": "True: zlib in the .cs.h5 (smaller, slower)",
+               "koh_column": "True: the OH reactivity [1/s] as column KOH of the results (needs no rate files)",
+               "koh_species": "name of the OH radical for koh_column and the kOH of the .pd (default OH, else GHO)"}
 
 
 def prepare(spec: Spec, out_dir: str, solver: Optional[str] = None, toml: str = "", kv_pd: bool = True,
@@ -211,7 +218,7 @@ def solve(json_path: str, toml: str = "", log: Optional[str] = None) -> str:
     else:
         rc = subprocess.run(args, env=env, cwd=HERE).returncode
     cs = json_path[:-5] + ".cs"
-    if rc != 0 or not os.path.isfile(cs):
+    if rc != 0 or not (os.path.isfile(cs) or os.path.isfile(cs + ".h5")):     # .cs.h5: run option output_format = h5
         raise RuntimeError(f"the solver stopped (exit code {rc})" + (f"; see {log}" if log else ""))
     return cs
 

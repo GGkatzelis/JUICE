@@ -39,7 +39,10 @@ class EasyRunWindow(QWidget):
         v = QVBoxLayout(self)
         v.addWidget(_info("The file is given to the solver unchanged: nothing is translated into an experiment description and "
                           "written again. Use this for a script of your own, also one that does not follow the SAPHIR "
-                          "template. The file and its ENZ are copied into the run folder; the originals are not changed."))
+                          "template. The run is made in the folder of the file, as with EASY: the output appears next to "
+                          "the .easy and the ENZ. When you choose another run folder, the file and its ENZ are copied "
+                          "into it. The file and its ENZ are never changed, and a folder that holds a FACSIMILE run of "
+                          "the same name is never used."))
         g = QGridLayout(); r = 0
         g.addWidget(QLabel("File"), r, 0)
         self.file = QLineEdit(); self.file.setPlaceholderText(".easy or .elog (an .elog holds its include files and needs no include folders)")
@@ -57,7 +60,8 @@ class EasyRunWindow(QWidget):
         b = QPushButton("Remove"); b.clicked.connect(self._remove_dir); dv.addWidget(b); dv.addStretch()
         g.addLayout(dv, r, 2); r += 1
         g.addWidget(QLabel("Run folder"), r, 0)
-        self.out = QLineEdit(); self.out.setToolTip("The copies of the file and its ENZ and all results go here. Never the folder of the file itself.")
+        self.out = QLineEdit(); self.out.setToolTip("All results go here. By default the folder of the file (nothing is copied). In another "
+                                                    "folder the file and its ENZ are copied first. Not a folder with a FACSIMILE run of the same name.")
         g.addWidget(self.out, r, 1); b = QPushButton("Browse…"); b.clicked.connect(self._pick_out); g.addWidget(b, r, 2); r += 1
         g.addWidget(QLabel("Solver"), r, 0)
         row = QHBoxLayout()
@@ -68,6 +72,22 @@ class EasyRunWindow(QWidget):
         row.addWidget(self.solver)
         self.kvpd = QCheckBox("Also write the reaction rates (needed for Process Analysis, Reactivity and Pathways in the viewer)")
         self.kvpd.setChecked(True); row.addWidget(self.kvpd); row.addStretch()
+        g.addLayout(row, r, 1, 1, 2); r += 1
+        g.addWidget(QLabel("Result files"), r, 0)
+        row = QHBoxLayout()
+        self.output = QComboBox()
+        self.output.addItem("Text files (.cs, .kv, .pd)", "text")
+        self.output.addItem("One compact file (.cs.h5)", "h5")
+        self.output.addItem("Both", "both")
+        self.output.setToolTip("The compact file holds the same three tables as one HDF5 file with one block per column: "
+                               "a large run is written and read much faster and takes a fraction of the space "
+                               "(numbers with 7 digits). The viewer opens either. FACSIMILE comparisons and other "
+                               "programs that read .cs need the text files.")
+        row.addWidget(self.output)
+        self.koh = QCheckBox("OH reactivity as a column of the results (KOH)")
+        self.koh.setToolTip("Sum over the reactions of OH of rate constant × the other reactants, at every output time, "
+                            "from the same rate constants as the rate files. Needs no .kv / .pd.")
+        row.addWidget(self.koh); row.addStretch()
         g.addLayout(row, r, 1, 1, 2); r += 1
         g.setColumnStretch(1, 1)
         v.addLayout(g)
@@ -84,6 +104,12 @@ class EasyRunWindow(QWidget):
             h.addWidget(w)
         h.addWidget(self.status, stretch=1)
         v.addLayout(h)
+        # what makes the run another model than EASY's of the same script (names that differ only in case): in red,
+        # above the log, because the log scrolls on for the whole run
+        self.notice = QLabel(""); self.notice.setWordWrap(True); self.notice.setStyleSheet("color: #b00020;")
+        self.notice.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse); self.notice.hide()
+        self._case_pairs = 0; self._pmt = []
+        v.addWidget(self.notice)
         self.log = QPlainTextEdit(); self.log.setReadOnly(True); self.log.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         v.addWidget(self.log, stretch=1)
         for d in self.settings.value("facsimile/include_dirs", [], type=list) or []:   # the folders of the import dialog
@@ -138,7 +164,9 @@ class EasyRunWindow(QWidget):
         for w in (self.dirs_label, self.dirs):
             w.setEnabled(not elog)
         from juice.core.elog_generator import easy_version
-        ver = easy_version(os.path.dirname(p), stem=os.path.splitext(os.path.basename(p))[0])
+        folder, stem = os.path.dirname(os.path.abspath(p)), os.path.splitext(os.path.basename(p))[0]
+        ver = easy_version(folder, stem=stem)
+        fac = ed.facsimile_files(folder, stem)
         named = [] if elog else sp.easy_dirs(p)
         ref = self.reference_cs()
         parts = [("an .elog: its include files are inside, no folders are searched" if elog else
@@ -147,7 +175,9 @@ class EasyRunWindow(QWidget):
                   + "the folders above and JUICE's include folder; a missing one stops the preparation"),
                  ("FACSIMILE results found next to it: 'Compare with FACSIMILE' after the run" if ref else "no FACSIMILE results next to it"),
                  f"EASY {ver} rules (from the .fac/.out next to it)" if ver else "no .fac/.out next to it: EASY 6.00 rules",
-                 "ENZ found" if self.enz.text() else "✖ no ENZ found: choose it"]
+                 "ENZ found" if self.enz.text() else "✖ no ENZ found: choose it",
+                 (f"a FACSIMILE run of the same name is in the folder of the file ({', '.join(fac)}): the run folder is another one"
+                  if fac else "runs in the folder of the file: the output appears next to it")]
         self.found.setText(" · ".join(parts))
         self.results_btn.setEnabled(False); self.cmp_btn.setEnabled(False); self.cs_path = ""
 
@@ -199,6 +229,10 @@ class EasyRunWindow(QWidget):
                 args += ["--include", d]
         if not self.kvpd.isChecked():
             args.append("--no-kvpd")
+        if self.output.currentData() != "text":
+            args += ["--output", self.output.currentData()]
+        if self.koh.isChecked():
+            args.append("--koh")
         return args
 
     def start(self):
@@ -208,6 +242,7 @@ class EasyRunWindow(QWidget):
         if not self.out.text().strip():
             QMessageBox.warning(self, "JUICE", "Choose the run folder."); return
         self.log.clear(); self.cs_path = ""
+        self._case_pairs = 0; self._pmt = []; self._show_notice()
         self.results_btn.setEnabled(False); self.cmp_btn.setEnabled(False); self.go.setEnabled(False); self.stop_btn.setEnabled(True)
         self.status.setText("preparing and running …")
         self._proc = QProcess(self)
@@ -229,14 +264,30 @@ class EasyRunWindow(QWidget):
         for line in text.splitlines():
             if "[idl_parser]   [OK]" in line:               # one line per reaction: tens of thousands for a large file
                 continue
+            if line.startswith("[scenario_prep] WARNING: P, M, T:"):
+                self._pmt.append(line[len("[scenario_prep] WARNING: "):]); self._show_notice()
+            elif line.startswith("[scenario_prep] WARNING:") and "keeps these as different species" in line:
+                self._case_pairs += 1; self._show_notice()
+                if self._case_pairs > 10:                   # a GECKO-A script written with its own codes: thousands
+                    if self._case_pairs == 11:
+                        self.log.appendPlainText("[scenario_prep] WARNING: … more names of this kind: their number is above the log")
+                    continue
             self.log.appendPlainText(line)
             if line.startswith("[easy_direct] ") and ":" in line and not line.startswith("[easy_direct] solver exit"):
                 self.status.setText(line[len("[easy_direct] "):][:160])
 
+    def _show_notice(self):
+        parts = list(self._pmt)
+        if self._case_pairs:
+            parts.append(f"{self._case_pairs} name(s) are written in more than one case (as 'GDK901O' and 'GDK901o'): EASY keeps "
+                         "them apart as different species, JUICE makes one species of each group. The run is not the "
+                         "model EASY makes from this script.")
+        self.notice.setText("⚠ " + "\n⚠ ".join(parts)); self.notice.setVisible(bool(parts))
+
     def _on_finished(self, code, _status):
         self.go.setEnabled(True); self.stop_btn.setEnabled(False)
         stem = os.path.splitext(os.path.basename(self.file.text().strip().strip('"')))[0]
-        cs = os.path.join(self.out.text().strip(), stem + ".cs")
+        cs = ed.result_file(self.out.text().strip(), stem)
         if code == 0 and os.path.isfile(cs):
             self.cs_path = cs
             self.results_btn.setEnabled(True)

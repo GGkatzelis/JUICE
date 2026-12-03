@@ -167,6 +167,50 @@ def test_night_matches_the_analytic_solutions(tmp_path, profile):
     assert os.path.isfile(fsc.write_skill(str(tmp_path / profile / "night.cs"), table))
 
 
+def _held_through_a_setting(tmp_path, profile, form):
+    """The night case with 50 ppb O3 and NO held to the ramp, the held species also being the target of an
+    injection line (then it is an integrated species and the solver's held-species code is used).
+    form 'column':  C_NO = INPUT(C_NO) / NO = CONST(C_NO*1e-9*M), as the field tool writes it;
+    form 'setting': NO_in = INPUT(C_NO) / NO = CONST(NO_in*1e-9*M), the setting named differently from its column."""
+    from juice.core.scenario_prep import prepare_scenario
+    from juice.tools import run_benchmark as rb
+    out = tmp_path / f"{profile}_{form}"
+    spec = night_spec(night_table(tmp_path / f"{form}.csv"), initials={"O3": 50.0}, deposition_lifetime_h={})
+    table = _checked(spec)
+    res = fsc.write_case(spec, table, str(out))
+    text = open(res["easy"], encoding="latin-1").read()
+    assert "C_NO = INPUT(C_NO)" in text and "NO = CONST(C_NO*1e-9*M)" in text
+    if form == "setting":
+        text = text.replace("C_NO = INPUT(C_NO)", "NO_in = INPUT(C_NO)").replace("NO = CONST(C_NO*1e-9*M)", "NO = CONST(NO_in*1e-9*M)")
+    text += "\nQNO = INPUT(C_NO)\nQNO-->NO\nk[QNO-->NO] = CONST(1.0e-12*M)\n"
+    with open(res["easy"], "w", encoding="latin-1", newline="") as f:
+        f.write(text)
+    path = prepare_scenario(res, INCLUDE_DIR, False, "", solver=solver_from_toml("", profile), easy_version="")
+    log = str(out / "run.log")
+    assert fsc.run(path, "", log) == 0, open(log, encoding="utf-8", errors="replace").read()[-3000:]
+    return rb.parse_cs_file(str(out / "night.cs")), table, open(log, encoding="utf-8", errors="replace").read()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("profile", ["fast", "twostep"])
+def test_a_species_held_through_a_setting_is_used_in_the_calculation(tmp_path, profile):
+    """NO_in = INPUT(C_NO); NO = CONST(NO_in*1e-9*M): until 3 Dec 2026 the held value was evaluated before the
+    settings of the row were known, 'NO_in' counted as 0, and NO was calculated with 0 while the output showed the
+    ramp (a GECKO-A script: no NOx chemistry in the whole run, no message).  NO must titrate the ozone, the result
+    must be the one of the form the field tool writes, and the output column must be the value that was used."""
+    M = 1000.0 / (298.0 * fs.DENSITY_CONST)
+    a, table, log_a = _held_through_a_setting(tmp_path, profile, "setting")
+    b, _table, _log = _held_through_a_setting(tmp_path, profile, "column")
+    assert "[HELD] 1 species held to the ENZ: NO" in log_a and "first value used in the calculation" in log_a
+    assert "[HELD] WARNING" not in log_a
+    ppb = lambda df, n: df[n].to_numpy() / M * 1e9
+    assert ppb(a, "O3")[-1] < 0.5 and ppb(a, "NO2")[-1] > 10.0               # with NO = 0: O3 stays, NO2 = 0
+    for n in ("O3", "NO2", "NO"):
+        assert np.allclose(a[n].to_numpy(), b[n].to_numpy(), rtol=1e-9, atol=1.0), n
+    ramp = np.interp(a["TIME"].to_numpy() - 60.0, table.times_s, table.constraints["NO"])
+    assert np.max(np.abs(ppb(a, "NO")[1:] / ramp[1:] - 1)) < 1e-5
+
+
 def test_without_jno2_the_clear_sky_frequencies_are_used(tmp_path):
     p = tmp_path / "d.csv"
     p.write_text("time,T,p,RH,lat,lon,C_NO\n2021-08-15 20:00,298,1000,50,34,-118,1\n2021-08-15 21:00,298,1000,50,34,-118,1\n",

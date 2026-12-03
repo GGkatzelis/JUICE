@@ -48,6 +48,53 @@ def test_case_variants_are_reported(tmp_path):
     assert eg.case_variants(str(p)) == {"XNOY": ["XNOY", "XNOy"], "SHONO": ["SHONO", "shono"]}
 
 
+def test_species_that_differ_only_in_case_get_a_name_of_their_own(tmp_path):
+    """GECKO-A codes written as they are: 'GDK901o' and 'GDK901O' are two molecules and EASY keeps them apart.
+    JUICE's own elog gets 'GDK901_O' for the first (the rule of gecko_to_easy.py); settings, comments and the ENZ
+    column inside INPUT(...) stay (F. Rohrer, 3 Dec 2026)."""
+    text = ("GDK901o + GHO --> GDK901B   ; GDK901o is not GDK901O\n"
+            "k[GDK901o + GHO --> GDK901B] = CONST(1e-11)\n"
+            "GDK901O + GHO --> GDK901B + GHO2\n"
+            "k[GDK901O + GHO --> GDK901B + GHO2] = CONST(2e-11)\n"
+            "PERO1 = CONST(GDK901o + 2.5e-3*GDK901O)\n"
+            "QNO = INPUT(qNO)\nQNO --> GNO\nP = CONST(1013.)\np = INPUT(p)\nG2D900s + GHO --> GDK901B\n")
+    raw = tmp_path / "x_juice.elog"; raw.write_text(text, encoding="latin-1")
+    names = eg.species_case_map(str(raw))
+    assert names == {"GDK901o": "GDK901_O"}                     # not p/P (settings), not G2D900s (no twin), not qNO (a column)
+    assert eg.apply_case_map(str(raw), names) == 3
+    new = raw.read_text(encoding="latin-1")
+    assert new == text.replace("GDK901o + GHO", "GDK901_O + GHO").replace("CONST(GDK901o", "CONST(GDK901_O")
+    assert "; GDK901o is not GDK901O" in new and "INPUT(qNO)" in new
+    assert eg.species_case_map(str(raw)) == {} and set(eg.case_variants(str(raw))) == {"P"}
+    canon = eg.make_canonical_elog(str(raw))
+    kept = open(canon, encoding="utf-8").read()
+    assert "k[GDK901_O + GHO --> GDK901B] = CONST(1e-11)" in kept and "k[GDK901O + GHO --> GDK901B + GHO2] = CONST(2e-11)" in kept
+    # a name that already reads like the new one: the new one moves on
+    clash = tmp_path / "y_juice.elog"; clash.write_text("Ab --> C\nAB --> C\nA_B --> C\n", encoding="latin-1")
+    assert eg.species_case_map(str(clash)) == {"Ab": "A_B_"}
+    assert eg._case_safe("G2T700k") == "G2T700_K" and eg._case_safe("qNO") == "Q_NO"
+    plain = tmp_path / "z_juice.elog"; plain.write_text("NO2 + HV --> NO + O\nk[NO2 + HV --> NO + O] = CONST(jno2)\n", encoding="latin-1")
+    assert eg.species_case_map(str(plain)) == {} and eg.apply_case_map(str(plain), {}) == 0
+
+
+def test_p_m_t_in_lower_case_are_named(tmp_path):
+    """EASY keeps 'p' and 'P' apart; JUICE takes 'p = INPUT(p)' for a second definition of P, and M = DENSITY(P,T)
+    then comes from the measured pressure instead of the constant (a colleague's script, F. Rohrer, 3 Dec 2026)."""
+    p = tmp_path / "x_juice.elog"
+    p.write_text("P =CONST(1013.)\nM =DENSITY(P,T)\nT = INPUT(T)\np = INPUT(p)   ; measured\n"
+                 "A --> B\nk[A --> B] = CONST(1.2e-12*exp(-500./t))\nQ = CONST(2.5e-9 * M)\nFILES[ENZ] = p.enz\n"
+                 "X = CONST(top + m_1 + 3.e5)\n", encoding="latin-1")
+    f = eg.physical_case_names(str(p))
+    assert f == {"p": {"defined": ["p = INPUT(p)"], "used": []},
+                 "t": {"defined": [], "used": ["k[A --> B] = CONST(1.2e-12*exp(-500./t))"]}}
+    w = eg.physical_case_warnings(str(p))
+    assert len(w) == 2 and w[0].startswith("P, M, T: the script writes 'p' in lower case (defined in 'p = INPUT(p)')")
+    assert "takes 'p' for 'P'" in w[0] and "the temperature" in w[1]
+    clean = tmp_path / "clean_juice.elog"
+    clean.write_text("P =CONST(1013.)\nM =DENSITY(P,T)\nT = INPUT(T)\npress = INPUT(p)\nA + M --> B\n", encoding="latin-1")
+    assert eg.physical_case_names(str(clean)) == {} and eg.physical_case_warnings(str(clean)) == []
+
+
 def test_parser_versions_a_redefined_function(tmp_path):
     """With both definitions present, A uses the first body and B the second — in the inline
     expansion and in the evaluator's entries."""
