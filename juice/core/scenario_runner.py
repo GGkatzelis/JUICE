@@ -1407,12 +1407,22 @@ class ScenarioRunner:
                         test_ctx[var_name] = eval(comp_expr, globals(), test_ctx)
                     except Exception as e:
                         if var_name not in [v[0] for v in failed_vars]:
-                            failed_vars.append((var_name, str(e)))
-
-            if failed_vars:
-                print(f"[WARNING] {len(failed_vars)} variables failed to evaluate and will default to 0.0!")
-                for vn, err in failed_vars[:10]:
+                            # an arithmetic error here says nothing about the run: this test sets every ENZ column
+                            # and every species to 1, so 'jno2/J4' or '1/(1-ROOF)' can divide by zero
+                            failed_vars.append((var_name, str(e), isinstance(e, ArithmeticError)
+                                                or (isinstance(e, ValueError) and "math domain" in str(e))))
+            _real = [f for f in failed_vars if not f[2]]
+            _trial = [f for f in failed_vars if f[2]]
+            if _real:
+                print(f"[WARNING] {len(_real)} variables failed to evaluate and will default to 0.0!")
+                for vn, err, _t in _real[:10]:
                     print(f"  {vn}: {err[:80]}")
+            if _trial:
+                print(f"[NOTE] {len(_trial)} setting(s) could not be tried with the placeholder inputs of this set-up test "
+                      "(every ENZ column and every species = 1). This is not an error of the run: they are evaluated "
+                      "with the real inputs at every step.")
+                for vn, err, _t in _trial[:10]:
+                    print(f"  {vn}: {err[:80]} (with the placeholders)")
 
             failed_rxns = []
             mapped_keys_upper = [k.upper() for k in self.cfg['env_map'].keys()]
@@ -2363,6 +2373,22 @@ class ScenarioRunner:
         # The run itself is not changed.
         _rate_order = np.array([sum(float(_r['coeff']) for _r in getattr(_rx, 'reactants_parsed', []))
                                 for _rx in self.mechanism.reactions], dtype=float)
+        # A transfer between phases written with a counter species (GECKO-A: 'GTE3000 + AIN --> ATE3000', rate 1) is
+        # not a bimolecular reaction: the counter is not a number density, and the rate constant is a first-order
+        # rate.  Recognised by its form: two reactants, one product, and one reactant is the product in another
+        # phase (the same name behind another first letter).  Judged as first order; without this every GECKO-A
+        # run with its own partitioning ended with 200 warnings (F. Rohrer, 2 Dec 2026).
+        def _phase_transfer(_rx):
+            _re = [str(_r).split('*')[-1].strip().upper() for _r in _rx.reactants]
+            _pr = [str(_p).split('*')[-1].strip().upper() for _p in _rx.products]
+            if len(_re) != 2 or len(_pr) != 1 or len(_pr[0]) < 3:
+                return False
+            return any(len(_r) == len(_pr[0]) and _r[1:] == _pr[0][1:] and _r[0] != _pr[0][0] for _r in _re)
+        _transfer = np.array([_phase_transfer(_rx) for _rx in self.mechanism.reactions], dtype=bool)
+        _rate_order = np.where(_transfer & np.isclose(_rate_order, 2.0), 1.0, _rate_order)
+        if _transfer.any():
+            print(f"[SOLVER] rate check: {int(_transfer.sum())} transfer(s) between phases written with a counter species "
+                  "(X + counter --> X in another phase) are judged as first-order rates")
         _rate_limit = np.where(np.isclose(_rate_order, 1.0), 1e13, np.where(np.isclose(_rate_order, 2.0), 1e-8, np.inf))
         _rate_chk_buf = np.zeros(len(self.mechanism.reactions))
         self._rate_warnings = []

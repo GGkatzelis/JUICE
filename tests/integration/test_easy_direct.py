@@ -102,3 +102,50 @@ def test_nothing_is_written_next_to_the_original_or_over_a_facsimile_run(tmp_pat
     assert ed.find_enz(start) == ""
     assert ed.main([start, "--out", str(tmp_path / "y"), "--toml", exact_small.TOML]) == 2
     assert "NOT PREPARED: no ENZ file" in capsys.readouterr().out
+
+
+# ── include folders named outside the windows, and where each include file came from ─────────────────────────────
+
+def test_easy_dir_from_the_file_and_from_the_environment(tmp_path, monkeypatch):
+    """F. Rohrer's remark 5 of 30 Nov 2026: folders for include files from a ';EASY_DIR=' line of the .easy (a comment
+    for EASY and FACSIMILE, so the folders travel with the scenario) and from the environment variable EASY_DIR."""
+    from juice.core import scenario_prep as sp
+    for d in ("mech", "more", "elsewhere", "from_env"):
+        (tmp_path / d).mkdir()
+    easy = tmp_path / "x.easy"
+    easy.write_text(f"; a script\n;EASY_DIR=mech;missing;{(tmp_path / 'elsewhere').as_posix()}\nA --> B\n ; easy_dir = more\n")
+    monkeypatch.setenv("EASY_DIR", f"{tmp_path / 'from_env'};;{tmp_path / 'nowhere'};{tmp_path / 'mech'}")
+    assert sp.easy_dirs(str(easy)) == [str(tmp_path / "mech"), str(tmp_path / "elsewhere"), str(tmp_path / "more"),
+                                       str(tmp_path / "from_env")]                       # file first, existing only, once
+    assert sp.easy_dirs("") == [str(tmp_path / "from_env"), str(tmp_path / "mech")]
+    monkeypatch.delenv("EASY_DIR")
+    assert sp.easy_dirs(str(tmp_path / "missing.easy")) == []
+
+
+def test_an_include_file_is_found_through_easy_dir_and_the_report_says_where(tmp_path, monkeypatch):
+    monkeypatch.delenv("EASY_DIR", raising=False)
+    src = tmp_path / "original"; src.mkdir()
+    mech = tmp_path / "my_mechanisms" / "deep"; mech.mkdir(parents=True)
+    twin = tmp_path / "other"; twin.mkdir()
+    reactions = "A --> B\nk[A --> B] = CONST(1.E-4)\n"
+    (mech / "mine.mech").write_text(reactions); (twin / "MINE.mech").write_text(reactions)
+    text = exact_small.EASY.replace(reactions, "#include mine.mech\n")
+    assert "#include mine.mech" in text
+    (src / "mine.easy").write_text(text, encoding="latin-1")
+    (src / "exact_small.enz").write_text(exact_small.enz_text(), encoding="latin-1")
+    empty = tmp_path / "juice_includes"; empty.mkdir()
+    (tmp_path / "settings.toml").write_text(f'[paths]\ninclude_dir = "{empty.as_posix()}"\n')
+    toml = str(tmp_path / "settings.toml")
+    with pytest.raises(FileNotFoundError, match="include file"):                   # nowhere to find it yet
+        ed.prepare(str(src / "mine.easy"), str(tmp_path / "run0"), toml=toml, kv_pd=False, log=_quiet)
+    (src / "mine.easy").write_text(";EASY_DIR=../my_mechanisms\n" + text, encoding="latin-1")
+    lines = []
+    res = ed.prepare(str(src / "mine.easy"), str(tmp_path / "run"), include_dirs=[str(twin)], toml=toml, kv_pd=False,
+                     log=lines.append)
+    assert res["summary"]["reactions"] == 8
+    (used,) = res["summary"]["includes"]
+    assert used["name"] == "mine.mech" and used["folder"] == str(mech) and used["also_in"] == [str(twin)]
+    log = "\n".join(lines)
+    assert "EASY_DIR: " + str(tmp_path / "my_mechanisms") in log
+    assert "include files: 1, taken from 1 folder(s)" in log and "the same name is also in" in log
+    assert ed.include_lines([]) == ["include files: none (the file holds everything itself)"]

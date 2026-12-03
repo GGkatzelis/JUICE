@@ -76,8 +76,11 @@ class EasyRunWindow(QWidget):
         self.go = QPushButton("Prepare and run"); self.go.setObjectName("primary"); self.go.clicked.connect(self.start)
         self.stop_btn = QPushButton("Stop"); self.stop_btn.clicked.connect(self.stop); self.stop_btn.setEnabled(False)
         self.results_btn = QPushButton("Open results"); self.results_btn.clicked.connect(self.open_results); self.results_btn.setEnabled(False)
+        self.cmp_btn = QPushButton("Compare with FACSIMILE"); self.cmp_btn.clicked.connect(self.compare); self.cmp_btn.setEnabled(False)
+        self.cmp_btn.setToolTip("This run against the FACSIMILE results (.cs) that lie next to the original file: every setting "
+                                "and concentration over the run.")
         self.status = QLabel("")
-        for w in (self.go, self.stop_btn, self.results_btn):
+        for w in (self.go, self.stop_btn, self.results_btn, self.cmp_btn):
             h.addWidget(w)
         h.addWidget(self.status, stretch=1)
         v.addLayout(h)
@@ -136,12 +139,53 @@ class EasyRunWindow(QWidget):
             w.setEnabled(not elog)
         from juice.core.elog_generator import easy_version
         ver = easy_version(os.path.dirname(p), stem=os.path.splitext(os.path.basename(p))[0])
+        named = [] if elog else sp.easy_dirs(p)
+        ref = self.reference_cs()
         parts = [("an .elog: its include files are inside, no folders are searched" if elog else
-                  "an .easy: include files are searched in its folder, the folders above and JUICE's include folder; a missing one stops the preparation"),
+                  "an .easy: include files are searched in its folder, "
+                  + (f"the {len(named)} folder(s) of EASY_DIR, " if named else "")
+                  + "the folders above and JUICE's include folder; a missing one stops the preparation"),
+                 ("FACSIMILE results found next to it: 'Compare with FACSIMILE' after the run" if ref else "no FACSIMILE results next to it"),
                  f"EASY {ver} rules (from the .fac/.out next to it)" if ver else "no .fac/.out next to it: EASY 6.00 rules",
                  "ENZ found" if self.enz.text() else "✖ no ENZ found: choose it"]
         self.found.setText(" · ".join(parts))
-        self.results_btn.setEnabled(False); self.cs_path = ""
+        self.results_btn.setEnabled(False); self.cmp_btn.setEnabled(False); self.cs_path = ""
+
+    def reference_cs(self) -> str:
+        """The FACSIMILE results of the same stem next to the original file, or ''."""
+        p = self.file.text().strip().strip('"')
+        ref = os.path.splitext(p)[0] + ".cs"
+        return ref if p and os.path.isfile(ref) and ed._is_facsimile_result(ref) else ""
+
+    def compare(self):
+        """This run against the FACSIMILE results next to the original (tools/compare_juice_facsimile)."""
+        import contextlib, io
+        from juice.tools import compare_juice_facsimile as cjf
+        from juice.gui.juice_gui import COMPARE_FLOOR, COMPARE_TOL
+        ref = self.reference_cs()
+        if not (ref and self.cs_path and os.path.isfile(self.cs_path)):
+            return
+        stem = os.path.splitext(os.path.basename(self.cs_path))[0]
+        work = os.path.dirname(self.cs_path)
+        report = os.path.join(work, f"{stem}_difference_JUICE_Facsimile.log")
+        self.status.setText("comparing …"); QApplication.processEvents()
+        buf = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(buf):
+                s = cjf.compare(stem, COMPARE_TOL, no_stop=True, floor=COMPARE_FLOOR, juice_dir_override=work,
+                                fac_dir_override=os.path.dirname(ref), fac_stem=os.path.splitext(os.path.basename(ref))[0])
+        except Exception as e:
+            self.log.appendPlainText(f"Comparison failed: {e}"); self.status.setText("✖ comparison failed: see the log"); return
+        with open(report, "w", encoding="utf-8") as fh:
+            fh.write(buf.getvalue())
+        self.log.appendPlainText(f"JUICE vs FACSIMILE ({os.path.basename(ref)}), ±{COMPARE_TOL * 100:g} % "
+                                 f"(concentrations measured against at least {COMPARE_FLOOR:g} molec/cm³):")
+        for label, g in (s.get("groups") or {}).items():
+            worst = ", ".join(f"{n} {r * 100:.2g} %" for r, n in g["worst"][:3])
+            self.log.appendPlainText(f"  {label}: {g['n'] - g['n_exceed']}/{g['n']} within  ·  worst {worst}")
+        self.log.appendPlainText(("✔ the two runs agree" if s.get("ok") else "✖ differences above the tolerance")
+                                 + f"  (full report: {os.path.basename(report)})")
+        self.status.setText("agrees with FACSIMILE" if s.get("ok") else "differences from FACSIMILE: see the log")
 
     # ── the run ──
     def command(self) -> list:
@@ -164,7 +208,7 @@ class EasyRunWindow(QWidget):
         if not self.out.text().strip():
             QMessageBox.warning(self, "JUICE", "Choose the run folder."); return
         self.log.clear(); self.cs_path = ""
-        self.results_btn.setEnabled(False); self.go.setEnabled(False); self.stop_btn.setEnabled(True)
+        self.results_btn.setEnabled(False); self.cmp_btn.setEnabled(False); self.go.setEnabled(False); self.stop_btn.setEnabled(True)
         self.status.setText("preparing and running …")
         self._proc = QProcess(self)
         env = QProcessEnvironment.systemEnvironment()
@@ -196,6 +240,7 @@ class EasyRunWindow(QWidget):
         if code == 0 and os.path.isfile(cs):
             self.cs_path = cs
             self.results_btn.setEnabled(True)
+            self.cmp_btn.setEnabled(bool(self.reference_cs()))
             self.status.setText(f"done: {cs}")
         elif code == 2:
             self.status.setText("✖ not prepared: see the line 'NOT PREPARED' in the log")

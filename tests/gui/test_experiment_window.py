@@ -335,3 +335,18 @@ def test_back_and_next(window):
     assert window.page_run.folder.text() == window.out_dir()
     window._step(-1)
     assert window.steps.currentRow() == jg.RUN_STEP - 1
+
+
+def test_the_chamber_step_is_not_ticked_whatever_was_loaded(window):
+    """Until 1.0.1 the Chamber step showed a tick always, also for an imported script whose settings and chamber
+    statements JUICE would write differently (F. Rohrer, 2 Dec 2026)."""
+    window.refresh_all()
+    assert window._state[3] == "ok"
+    spec = experiment("imported")
+    spec.import_notes = ["EASY: last-wins differs for A:T: T=INPUT(T) vs T=CONST(T_IN)"]
+    window.load_spec(spec); window.refresh_all()
+    assert window._state[3] == "warn"
+    spec = experiment("faithful")
+    spec.import_notes = ["injection O3: column 'QO3' is 0 throughout the ENZ"]     # a note, but the files agree
+    window.load_spec(spec); window.refresh_all()
+    assert window._state[3] == "ok"

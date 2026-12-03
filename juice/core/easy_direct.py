@@ -115,7 +115,11 @@ def prepare(start_file: str, out_dir: str = "", enz: str = "", include_dirs: Ite
     log(f"[easy_direct] file  : {start_file}")
     log(f"[easy_direct] ENZ   : {enz}")
     log(f"[easy_direct] run in: {out_dir} (copies; the originals are not changed)")
-    extra = [src_dir, os.path.join(src_dir, "chemistry")] + [os.path.abspath(d) for d in include_dirs if d]
+    named = sp.easy_dirs(start_file)                   # ';EASY_DIR=' lines of the file, then the environment variable
+    if named:
+        log(f"[easy_direct] EASY_DIR: {'; '.join(named)}")
+    extra = [src_dir, os.path.join(src_dir, "chemistry")] + named + [os.path.abspath(d) for d in include_dirs if d]
+    extra = [d for i, d in enumerate(extra) if d not in extra[:i]]
     paths = sp.load_paths(toml)
     js = sp.prepare_scenario({"easy": easy_copy, "enz": enz_copy}, paths["include_dir"], export_kv_pd=kv_pd,
                              toml_path=toml, extra_dirs=extra, solver=sp.solver_from_toml(toml, solver),
@@ -133,7 +137,8 @@ def prepare(start_file: str, out_dir: str = "", enz: str = "", include_dirs: Ite
     with open(js, "w", encoding="utf-8") as fh:
         json.dump(cfg, fh, indent=1, default=str)
     summary = summarize(cfg)
-    for line in summary_lines(summary):
+    summary["includes"] = includes_used(os.path.join(out_dir, stem + "_juice.elog"), extra + [paths["include_dir"]])
+    for line in summary_lines(summary) + include_lines(summary["includes"]):
         log("[easy_direct] " + line)
     return {"json": js, "out_dir": out_dir, "stem": stem, "easy": easy_copy, "enz": enz_copy, "summary": summary,
             "built_from": built}
@@ -151,6 +156,44 @@ def summarize(cfg: Dict) -> Dict:
             "initial_values": n("initials"), "settings": n("idl_parameters"),
             "solver": f"{cfg.get('solver_profile', '')} ({cfg.get('solver_method', '')}, rtol {cfg.get('rtol', '')})",
             "easy_version": cfg.get("easy_version", "")}
+
+
+def includes_used(raw_elog: str, search_dirs: Iterable[str] = ()) -> List[Dict]:
+    """The include files of a prepared file with the folder each was taken from (the ';#include NAME ! folder'
+    lines the preparation writes), and the other folders among `search_dirs` that hold a file of the same name."""
+    import re
+    if not os.path.isfile(raw_elog):
+        return []
+    used: List[Dict] = []
+    with open(raw_elog, encoding="latin-1") as fh:
+        for line in fh:
+            m = re.match(r"^;#include\s+(.+?)\s*!\s*(.+?)\s*$", line)
+            if m and m.group(2).upper() not in ("NOT FOUND", "CIRCULAR INCLUDE SKIPPED"):
+                entry = {"name": m.group(1).strip(), "folder": os.path.normpath(m.group(2).strip()), "also_in": []}
+                if not any(u["name"].lower() == entry["name"].lower() for u in used):
+                    used.append(entry)
+    if not used:
+        return used
+    wanted = {os.path.basename(u["name"]).lower(): u for u in used}
+    for d in search_dirs:
+        if not d or not os.path.isdir(d):
+            continue
+        for root, _dirs, files in os.walk(d):
+            for f in files:
+                u = wanted.get(f.lower())
+                if u is not None and os.path.normcase(os.path.normpath(root)) != os.path.normcase(u["folder"])                         and os.path.normpath(root) not in u["also_in"]:
+                    u["also_in"].append(os.path.normpath(root))
+    return used
+
+
+def include_lines(used: List[Dict]) -> List[str]:
+    if not used:
+        return ["include files: none (the file holds everything itself)"]
+    out = [f"include files: {len(used)}, taken from {len({u['folder'] for u in used})} folder(s)"]
+    for u in used:
+        out.append(f"  {u['name']}  <-  {u['folder']}"
+                   + (f"   (the same name is also in {'; '.join(u['also_in'][:3])}: the first folder searched was taken)" if u["also_in"] else ""))
+    return out
 
 
 def summary_lines(s: Dict) -> List[str]:

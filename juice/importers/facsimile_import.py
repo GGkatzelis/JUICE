@@ -498,8 +498,11 @@ if _QT:
             elif not os.path.isfile(self.easy_path):
                 parts.append(f"✖ no {self.stem}.easy next to it: pick the .easy or the .elog of the run")
             else:
+                from juice.core.scenario_prep import easy_dirs
+                named = easy_dirs(self.easy_path)
                 parts.append(f"read: {os.path.basename(self.easy_path)}; its include files are searched in its folder, "
-                             "the folders added below and JUICE's include folder")
+                             + (f"the {len(named)} folder(s) of EASY_DIR ({'; '.join(named)}), " if named else "")
+                             + "the folders added below and JUICE's include folder")
             parts.append(f"EASY {self.ver} ({'5.96b rule: a redefined FUNCTION applies from its line on' if function_scope_for(self.ver) == FUNCTION_SCOPE_USE else '6.00 rule: the last FUNCTION definition applies everywhere'})"
                          if self.ver else "no .fac/.out next to it: EASY version unknown, JUICE's own rules (6.00)")
             cs = os.path.join(self.folder, self.stem + ".cs")
@@ -544,6 +547,9 @@ if _QT:
                                                reference_cs=cs if os.path.isfile(cs) else "")
             except Exception as e:
                 self.report.setPlainText(f"✖ The files could not be read: {e}"); return
+            from juice.core.scenario_prep import easy_dirs   # ';EASY_DIR=' lines of the file and the environment variable
+            named = [] if self.file.text().strip().lower().endswith(".elog") else easy_dirs(easy)
+            spec.include_dirs += [d for d in named if d not in spec.include_dirs]
             spec.include_dirs += [self.dirs.item(i).text() for i in range(self.dirs.count()) if self.dirs.item(i).text() not in spec.include_dirs]
             self.result_spec, self.result_notes = spec, notes
             self._missing = self._missing_includes(spec)

@@ -123,3 +123,29 @@ def test_the_import_dialog_says_when_its_files_would_differ_and_offers_the_route
     assert d.as_is_btn.text() == "Run the file as it is …"
     d.as_is_btn.click()
     assert d.run_as_is == start and d.result() == 0                              # rejected: nothing is imported
+
+
+@pytest.mark.slow
+def test_compare_with_facsimile_after_a_run_of_a_reference_scene(app, settings, tmp_path):
+    """The FACSIMILE results next to the original file are found, and after the run the two are set against each
+    other; the report goes into the run folder, not next to the original."""
+    scene = os.path.join(IDL, "scene_04")
+    before = sorted(os.listdir(scene))
+    w = erw.EasyRunWindow(os.path.join(scene, "scene_04.elog"), exact_small.TOML)
+    assert w.reference_cs() == os.path.join(scene, "scene_04.cs") and "FACSIMILE results found" in w.found.text()
+    assert not w.cmp_btn.isEnabled()
+    w.out.setText(str(tmp_path / "run")); w.kvpd.setChecked(False)
+    w.start()
+    limit = time.time() + 400
+    while w._proc.state() != QProcess.ProcessState.NotRunning and time.time() < limit:
+        app.processEvents(); time.sleep(0.05)
+    app.processEvents()
+    assert w.status.text().startswith("done: ") and w.cmp_btn.isEnabled(), w.log.toPlainText()[-2000:]
+    w.compare()
+    log = w.log.toPlainText()
+    assert "JUICE vs FACSIMILE (scene_04.cs)" in log and ("the two runs agree" in log or "differences above the tolerance" in log)
+    assert os.path.isfile(tmp_path / "run" / "scene_04_difference_JUICE_Facsimile.log")
+    assert sorted(os.listdir(scene)) == before                                   # nothing written next to the original
+    own = erw.EasyRunWindow("", exact_small.TOML)
+    assert own.reference_cs() == ""
+    w.close(); own.close()

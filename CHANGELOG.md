@@ -12,6 +12,16 @@ again if the entry says the dependencies changed).
   experiment; the route follows his `scenario_from_easy.py`).
 - The import dialog says in one sentence when the files it would write differ from yours, and has a button for
   the route above.
+- In that window: *Compare with FACSIMILE* after the run, when FACSIMILE results lie next to the original file;
+  and the list of include files with the folder each was taken from (a name found in two folders is said).
+- Include folders without picking them: a line `;EASY_DIR=dir1;dir2` in the `.easy` (relative to its folder) and
+  the environment variable `EASY_DIR`. Used by the route above and by the import.
+- Two solver messages that read like errors and were none: a setting that divides by zero only with the
+  placeholder inputs of the set-up test is now a note, not "failed to evaluate"; and a transfer between phases
+  written with a counter species (GECKO-A: `GTE3000 + AIN --> ATE3000`) is no longer warned as a rate beyond
+  physical values.
+- The Chamber step of the experiment window is no longer ticked whatever was loaded: it warns for an imported
+  experiment whose files JUICE would write differently.
 - The experiment window no longer freezes when the SAPHIR archive drive is mapped but does not answer:
   the check gives up after two seconds and the archive counts as not there.
 

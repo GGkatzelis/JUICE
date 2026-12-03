@@ -17,7 +17,7 @@ import json
 import re
 import os
 import tomllib
-from typing import Dict, Iterable
+from typing import Dict, Iterable, List
 
 HERE = _JUICE_ROOT
 
@@ -51,6 +51,35 @@ def load_paths(toml_path: str) -> Dict[str, str]:
             except Exception as e:
                 print(f"[scenario_prep] could not read {p}: {e}")
     return base
+
+
+def easy_dirs(easy_path: str = "") -> List[str]:
+    """Folders for include files that are named outside the windows (F. Rohrer, 30 Nov 2026), in search order:
+    the lines ';EASY_DIR=dir1;dir2' of the .easy itself (a comment for EASY and FACSIMILE; names that are not
+    absolute are relative to the folder of the .easy), then the environment variable EASY_DIR (folders separated
+    by ';').  Only folders that exist; every folder below them is searched too, as for all include folders."""
+    out: List[str] = []
+
+    def add(names, base=""):
+        for n in names:
+            n = n.strip().strip('"')
+            if not n:
+                continue
+            p = os.path.normpath(n if os.path.isabs(n) or not base else os.path.join(base, n))
+            if os.path.isdir(p) and p not in out:
+                out.append(p)
+    if easy_path and os.path.isfile(easy_path):
+        base = os.path.dirname(os.path.abspath(easy_path))
+        try:
+            with open(easy_path, encoding="latin-1") as fh:
+                for line in fh:
+                    m = re.match(r"^\s*;\s*EASY_DIR\s*=\s*(.+?)\s*$", line, re.I)
+                    if m:
+                        add(m.group(1).split(";"), base)
+        except OSError:
+            pass
+    add(os.environ.get("EASY_DIR", "").split(";"))
+    return out
 
 
 def project_root(paths: Dict[str, str]) -> str:

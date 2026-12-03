@@ -164,12 +164,20 @@ columns.
 - **What you choose:** the file (`.easy` or `.elog`), its ENZ (found from `FILES[ENZ]`), include folders (for an
   `.easy`; an `.elog` holds its include files), the run folder, the solver profile, and whether the reaction
   rates are written.
+- **Include folders without picking them:** a line `;EASY_DIR=dir1;dir2` in the `.easy` names folders for its
+  include files (a comment for EASY and FACSIMILE; names that are not absolute are relative to the folder of
+  the `.easy`), and so does the environment variable `EASY_DIR` (folders separated by `;`). The search order
+  is: the folder of the file, the `;EASY_DIR=` line, the environment variable, the folders of the window,
+  JUICE's include folder; every folder below them is searched too, and the first hit is taken. The log lists
+  every include file with the folder it came from and says when the same name exists in another folder. The
+  import of a FACSIMILE experiment uses the same folders.
 - **Where it runs:** the file and its ENZ are copied into the run folder (`runs/<name>` unless you choose
   another). The originals are never changed, the folder of the original is refused as run folder, and so is a
   folder that holds a FACSIMILE run of the same name.
 - **What you see:** what the parser found in the file (reactions, injections, species held to measurements,
-  ENZ columns used), the solver's log, and *Open results* when the run is done. The steps Chemistry, Injections
-  and Chamber do not apply to such a run.
+  ENZ columns used), the solver's log, and *Open results* when the run is done. When FACSIMILE results (`.cs`)
+  lie next to the original file, *Compare with FACSIMILE* sets the two runs against each other; its report is
+  written into the run folder. The steps Chemistry, Injections and Chamber do not apply to such a run.
 - **The record:** the scenario notes the files it was built from with their checksums
   (`built_from` in `<name>.json`); `juice.core.easy_direct.verify` tells whether one changed since.
 

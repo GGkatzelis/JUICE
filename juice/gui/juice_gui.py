@@ -986,7 +986,12 @@ class JuiceWindow(QMainWindow, ExperimentHost):
         self._state[0] = "error" if any(k in txt for k in ("date", "time window", "conditions come from")) else ("warn" if "j values" in txt or "roof" in txt else "ok")
         self._state[1] = "error" if "no chemistry" in txt else "ok"
         self._state[2] = "warn" if "injection" in txt else "ok"
-        self._state[3] = "ok"
+        # Chamber: an error of the chamber profile; a warning when the experiment was imported and the files JUICE
+        # writes differ from the imported ones (the 'EASY:' notes: mostly settings and chamber statements this page
+        # does not show).  Until 1.0.1 this step was ticked whatever was loaded.
+        notes = " ".join(getattr(self.collect_spec(), "import_notes", []) or [])
+        self._state[3] = ("error" if "chamber profile" in txt else
+                          "warn" if "EASY:" in notes or "wall area" in " ".join(m for _l, m in msgs).lower() else "ok")
         self._paint_states()
 
     def _paint_states(self):
