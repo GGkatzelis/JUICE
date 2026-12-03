@@ -7,9 +7,34 @@ again if the entry says the dependencies changed).
 ## On `dev`, not yet released
 
 - **Run an EASY or elog file as it is** (Chambers menu, File menu, `python -m juice.core.easy_direct`): a script
-  of your own goes to the solver unchanged, in a copy; the originals are never touched. For files outside the
+  of your own goes to the solver unchanged and runs in its own folder, as with EASY (output next to the `.easy`
+  and the ENZ), or from a copy in a run folder you choose; a folder with a FACSIMILE run of the same name is
+  never used. For files outside the
   SAPHIR template, which the FACSIMILE import rebuilds into another model (F. Rohrer, with a GECKO-A nonanal
   experiment; the route follows his `scenario_from_easy.py`).
+- **A species held to a measurement was calculated with 0** when its value came through a setting with a name
+  of its own (`NO_in = INPUT(M_NO)`, `GNO = CONST(NO_in*1e-9*M)`) and the species was also the target of an
+  injection line (`QNO --> GNO`). The held value was calculated before the settings of the row, `NO_in` was not
+  known yet and counted as 0, without a message, while the `.cs` and the rate files showed the measured values
+  (a GECKO-A nonanal run: no NOx chemistry in the whole day; OH production 8 to 11 times its destruction in
+  Process Analysis). The held value is now calculated with the settings of the row, the log names the first
+  value used for every held species, and a held species is written to the output with the value the calculation
+  used: if the setting evaluated for the output ever differs from it, the value used is written and a warning
+  names the species. The form the field tool writes (`C_NO = INPUT(C_NO)`, `NO = CONST(C_NO*1e-9*M)`) is
+  unchanged, its output byte for byte.
+- **Results as one compact file** (run option `output_format` = `cs` | `h5` | `both`; *Result files* in the
+  window of "Run an EASY or elog file as it is", `--output` of `easy_direct`): `<name>.cs.h5` holds the tables
+  of `.cs`, `.kv` and `.pd` as HDF5 with one block per column (`juice/core/juice_h5.py`, from F. Rohrer's
+  MCM_SAPHIR_Tool). The viewer, `load_column_file` and `read_columns` find a table there under the name of its
+  text file, so nothing else had to learn a new name. Default unchanged: text files, byte for byte.
+- **OH reactivity as a column of the results** (run option `koh_column`, *OH reactivity as a column* in the same
+  window, `--koh`): column `KOH` in 1/s, the same numbers as `kOH` of the `.pd`, without the rate files. The
+  Overview shows it when there is no `.pd`. The OH radical may be named `GHO` (GECKO-A names) or by
+  `koh_species`; the `kOH` of the `.pd` follows the same rule (it was missing for such scripts).
+- "Run an EASY or elog file as it is" runs in the folder of the file by default, as EASY does; names that
+  differ only in upper and lower case are kept apart as in EASY (a lower-case letter x reads `_X` in JUICE's
+  own files and in the output; the script is not changed); `p`, `m`, `t` written in lower case are named in
+  red above the log; the route has a button next to the import on the Experiment step.
 - The import dialog says in one sentence when the files it would write differ from yours, and has a button for
   the route above.
 - The experiment window no longer freezes when the SAPHIR archive drive is mapped but does not answer:

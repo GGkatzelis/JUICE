@@ -116,3 +116,28 @@ def test_net_line_of_a_species_held_to_measurements_says_so(viewer):
         assert net_label() == "Net of the reactions (not dC/dt: held to measurements)"
     finally:
         viewer.budget_engine.cfg["held_species"] = {}
+
+
+@pytest.mark.slow
+def test_a_run_written_as_one_compact_file_opens_like_any_other(tmp_path_factory):
+    """Run option output_format = h5: no text .cs/.kv/.pd, one <stem>.cs.h5.  The viewer handles it under the name
+    of the text file, so the scenario, the rate files and the .pd table are found as before (3 Dec 2026)."""
+    import exact_small
+    app = QApplication.instance() or QApplication([])                  # noqa: F841
+    js = exact_small.prepare(tmp_path_factory.mktemp("h5_only"), "fast",
+                             {"output_format": "h5", "koh_column": True, "koh_species": "A"}, rates=True)
+    exact_small.run(js)
+    cs = rv._h5_text_path(js[:-5] + ".cs.h5")
+    assert cs == js[:-5] + ".cs" and not os.path.isfile(cs)
+    assert rv._h5_available(cs) and rv._h5_available(js[:-5] + ".pd") and rv._is_juice_output(cs)
+    v = rv.ResultsViewer(rv.load_column_file(cs), csv_path=cs)
+    try:
+        assert v.budget_engine._ready and "KOH" in {c.upper() for c in v.df.columns}
+        for tab in ("Process Analysis", "Budgets", "Comparison"):
+            v.right_tabs.setCurrentIndex(v._tab(tab)); QApplication.processEvents()
+        v.right_tabs.setCurrentIndex(v._tab("Process Analysis"))
+        v._update_budget("A")
+        prod, dest = v.budget_engine.compute("A", v.df)
+        assert prod == {} and list(dest) == ["A → B"]
+    finally:
+        v.close()

@@ -58,8 +58,25 @@ def _parse_easy_cached(parser, path: str):
     return m
 
 
+def _h5_text_path(path):
+    """x.cs.h5 -> x.cs: a run written as one HDF5 file (run option output_format) is handled under the name of its
+    text file, so that everything that is found from that name (.json, rate files, .pd, .enz) is found as before."""
+    from juice.core import juice_h5
+    return juice_h5.text_path(path)
+
+
+def _h5_available(path) -> bool:
+    """the file exists, or it is a .cs / .kv / .pd whose table is in the <stem>.cs.h5 next to it"""
+    from juice.core import juice_h5
+    return juice_h5.available(path)
+
+
 def _is_juice_output(path: str) -> bool:
     """Return True if path is a JUICE output file (first line starts with '# Calculated by JUICE')."""
+    if str(path).lower().endswith('.h5'):      # JUICE-H5 files are only written by JUICE
+        return True
+    if not os.path.isfile(path) and os.path.isfile(str(path) + '.h5'):    # x.cs that exists only as x.cs.h5
+        return True
     try:
         with open(path, encoding='latin-1') as _f:
             return _f.readline().strip().startswith('# Calculated by JUICE')
@@ -2419,7 +2436,7 @@ class ResultsViewer(QMainWindow):
             _pd_path = (self.csv_path.replace('_cs.csv', '_pd.csv')
                         if self.csv_path.endswith('_cs.csv')
                         else os.path.splitext(self.csv_path)[0] + '.pd')
-            if _os.path.isfile(_pd_path):
+            if _h5_available(_pd_path):
                 try:
                     _pd_df = load_column_file(_pd_path)
                     if 'kOH' in _pd_df.columns:
@@ -2912,7 +2929,7 @@ class ResultsViewer(QMainWindow):
         else:
             pd_path = base + '.pd'
         pd_df = None
-        if os.path.isfile(pd_path):
+        if _h5_available(pd_path):
             try:
                 if is_fac:
                     pd_df = load_facsimile_pd(pd_path)
@@ -2938,7 +2955,7 @@ class ResultsViewer(QMainWindow):
             kv_path = base.replace('_cs', '_kv') + '.csv'
         else:
             kv_path = base + '.kv'
-        if not os.path.isfile(kv_path):
+        if not _h5_available(kv_path):
             return
         try:
             if is_fac:
@@ -5516,6 +5533,7 @@ class ResultsViewer(QMainWindow):
 # Entry points
 # ─────────────────────────────────────────────────────────────────────────────
 def show_results(out_path, toml_path=None):
+    out_path = _h5_text_path(out_path)        # x.cs.h5 is handled under the name x.cs (the readers find the h5)
     if HAS_PYQT:
         print(">>> [VISUALIZATION] Launching Interactive PyQt Viewer...")
         global _LOADER
@@ -5598,8 +5616,8 @@ def main():
                         help="Path to active TOML config (sets quick_plot defaults).")
     args = parser.parse_args()
 
-    csv_path = args.results_csv_path
-    if csv_path and not os.path.exists(csv_path):
+    csv_path = _h5_text_path(args.results_csv_path) if args.results_csv_path else None
+    if csv_path and not _h5_available(csv_path):
         print(f"[ERROR] File not found: {csv_path}")
         csv_path = None
 
@@ -5623,13 +5641,15 @@ def main():
             print(">>> [VIEWER] Nothing chosen. Exiting.")
             return
         kind, csv_path = choice
+        if kind != "study":
+            csv_path = _h5_text_path(csv_path)
         if kind == "study":                       # a study opens in the study window (results table, isopleths, runs)
             launch("study", [csv_path], args.toml or "")
             return
         if _LOADER is not None:
             _LOADER.show()
 
-    if csv_path and os.path.exists(csv_path):
+    if csv_path and _h5_available(csv_path):
         print(f">>> [VIEWER] Loading results from: {csv_path}")
         show_results(csv_path, toml_path=args.toml)
     else:

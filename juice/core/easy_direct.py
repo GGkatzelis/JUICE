@@ -229,11 +229,15 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Run an existing EASY or elog file as it is (nothing is translated or rewritten).")
     ap.add_argument("file", help=".easy or .elog")
     ap.add_argument("--enz", default="", help="ENZ file (default: FILES[ENZ] of the file, <stem>.enz, the folder's only .enz)")
-    ap.add_argument("--out", default="", help="run folder (default: <output_root>/<stem>); never the folder of the file")
+    ap.add_argument("--out", default="", help="run folder (default: the folder of the file; <output_root>/<stem> when a FACSIMILE run of the same name is there)")
     ap.add_argument("--include", action="append", default=[], metavar="DIR", help="folder with include files (repeatable; an .elog needs none)")
     ap.add_argument("-t", "--toml", default="", help="settings file (default: JUICE's settings.toml)")
     ap.add_argument("--solver", choices=["fast", "precise", "twostep"], default=None, help="solver profile (default: the settings file's)")
     ap.add_argument("--no-kvpd", action="store_true", help="do not write the reaction rates (.kv, .pd, rate files)")
+    ap.add_argument("--output", choices=["text", "h5", "both"], default="text",
+                    help="result files: text = .cs/.kv/.pd (default); h5 = one compact <stem>.cs.h5 that holds the "
+                         "three tables; both")
+    ap.add_argument("--koh", action="store_true", help="write the OH reactivity as column KOH of the results")
     ap.add_argument("--run", action="store_true", help="run the solver after the preparation")
     a = ap.parse_args(argv)
     toml = a.toml or sp.pick_toml([])
@@ -246,8 +250,13 @@ def main(argv=None) -> int:
     say(f"[easy_direct] scenario: {res['json']}")
     if not a.run:
         return 0
-    rc = run(res["json"], toml, a.solver, log=say)
-    say(f"[easy_direct] solver exit code {rc}; results: {os.path.join(res['out_dir'], res['stem'] + '.cs')}")
+    options = {}
+    if a.output != "text":
+        options["output_format"] = a.output
+    if a.koh:
+        options["koh_column"] = "true"
+    rc = run(res["json"], toml, a.solver, log=say, options=options)
+    say(f"[easy_direct] solver exit code {rc}; results: {result_file(res['out_dir'], res['stem'])}")
     return rc
 
 

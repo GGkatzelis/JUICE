@@ -45,13 +45,24 @@ def test_choosing_a_file_fills_the_rest(app, settings, tmp_path):
     start = _script(str(tmp_path / "original"))
     w = erw.EasyRunWindow(start, exact_small.TOML)
     assert os.path.samefile(w.enz.text(), tmp_path / "original" / "exact_small.enz")
-    assert os.path.basename(w.out.text()) == "mine" and os.path.dirname(w.out.text()) != str(tmp_path / "original")
+    assert w.out.text() == str(tmp_path / "original")            # the folder of the file, as with EASY
+    assert "runs in the folder of the file" in w.found.text()
     assert "an .easy" in w.found.text() and "ENZ found" in w.found.text() and w.dirs.isEnabled()
+    # a reference scene lies next to its FACSIMILE run: the window proposes another run folder and says why
+    w.file.setText(os.path.join(IDL, "scene_04", "scene_04.easy")); w._file_changed(w.file.text())
+    assert os.path.basename(w.out.text()) == "scene_04" and w.out.text() != os.path.join(IDL, "scene_04")
+    assert "a FACSIMILE run of the same name is in the folder of the file (scene_04.fac, scene_04.out, scene_04.cs)" in w.found.text()
+    w.file.setText(start); w._file_changed(start)
     assert [w.solver.itemData(i) for i in range(w.solver.count())] == ["fast", "precise", "twostep"]
     w.out.setText(str(tmp_path / "run")); w.kvpd.setChecked(False); w.solver.setCurrentIndex(w.solver.findData("precise"))
     cmd = w.command()
     assert cmd[0] == start and cmd[cmd.index("--out") + 1] == str(tmp_path / "run") and "--run" in cmd
     assert cmd[cmd.index("--solver") + 1] == "precise" and "--no-kvpd" in cmd and "--enz" in cmd
+    # result files and the OH reactivity column: text files and no column unless chosen
+    assert "--output" not in cmd and "--koh" not in cmd
+    w.output.setCurrentIndex(w.output.findData("h5")); w.koh.setChecked(True)
+    cmd = w.command()
+    assert cmd[cmd.index("--output") + 1] == "h5" and "--koh" in cmd
     elog = tmp_path / "x.elog"
     shutil.copy(os.path.join(IDL, "scene_04", "scene_04.elog"), elog)
     w.file.setText(str(elog)); w._file_changed(str(elog))

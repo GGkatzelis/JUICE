@@ -73,6 +73,22 @@ class EasyRunWindow(QWidget):
         self.kvpd = QCheckBox("Also write the reaction rates (needed for Process Analysis, Reactivity and Pathways in the viewer)")
         self.kvpd.setChecked(True); row.addWidget(self.kvpd); row.addStretch()
         g.addLayout(row, r, 1, 1, 2); r += 1
+        g.addWidget(QLabel("Result files"), r, 0)
+        row = QHBoxLayout()
+        self.output = QComboBox()
+        self.output.addItem("Text files (.cs, .kv, .pd)", "text")
+        self.output.addItem("One compact file (.cs.h5)", "h5")
+        self.output.addItem("Both", "both")
+        self.output.setToolTip("The compact file holds the same three tables as one HDF5 file with one block per column: "
+                               "a large run is written and read much faster and takes a fraction of the space "
+                               "(numbers with 7 digits). The viewer opens either. FACSIMILE comparisons and other "
+                               "programs that read .cs need the text files.")
+        row.addWidget(self.output)
+        self.koh = QCheckBox("OH reactivity as a column of the results (KOH)")
+        self.koh.setToolTip("Sum over the reactions of OH of rate constant × the other reactants, at every output time, "
+                            "from the same rate constants as the rate files. Needs no .kv / .pd.")
+        row.addWidget(self.koh); row.addStretch()
+        g.addLayout(row, r, 1, 1, 2); r += 1
         g.setColumnStretch(1, 1)
         v.addLayout(g)
         self.found = _info(""); v.addWidget(self.found)
@@ -169,6 +185,10 @@ class EasyRunWindow(QWidget):
                 args += ["--include", d]
         if not self.kvpd.isChecked():
             args.append("--no-kvpd")
+        if self.output.currentData() != "text":
+            args += ["--output", self.output.currentData()]
+        if self.koh.isChecked():
+            args.append("--koh")
         return args
 
     def start(self):

@@ -57,7 +57,7 @@ def open_file(path: str, toml: str = "") -> bool:
         return launch("study", [path], toml)
     if p.endswith(".experiment.json") or p.endswith((".easy", ".elog")):
         return launch("experiment", [path], toml)
-    if p.endswith(".cs") or p.endswith("_cs.csv"):
+    if p.endswith((".cs", ".cs.h5")) or p.endswith("_cs.csv"):
         return launch("results", [path], toml)
     return False
 
@@ -73,7 +73,7 @@ def _start_dir(toml: str) -> str:
 
 def pick_result(parent, toml: str) -> str:
     p, _ = QFileDialog.getOpenFileName(parent, "Results of one experiment", _start_dir(toml),
-                                       "JUICE / FACSIMILE results (*.cs *_cs.csv);;All files (*)")
+                                       "JUICE / FACSIMILE results (*.cs *.cs.h5 *_cs.csv);;All files (*)")
     return p
 
 
