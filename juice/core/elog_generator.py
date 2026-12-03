@@ -316,6 +316,134 @@ def case_variants(elog_path: str) -> dict:
     return {k: sorted(v) for k, v in seen.items() if len(v) > 1}
 
 
+def _case_safe(name: str) -> str:
+    """A lower-case letter x becomes '_X' (the rule of gecko_to_easy.py: G2T700k -> G2T700_K); a name that starts
+    with a lower-case letter gets it as 'X_'.  Upper-case letters and digits stay."""
+    head = name[0].upper() + "_" if name[0].islower() else name[0]
+    return head + "".join("_" + ch.upper() if ch.islower() else ch for ch in name[1:])
+
+
+def species_case_map(elog_path: str) -> dict:
+    """{name as written: name for JUICE} for the species of an elog that differ only in case from another name
+    (GECKO-A codes written as they are: 'GDK901o' and 'GDK901O' are two molecules).  EASY keeps such names apart;
+    JUICE reads names without regard to case, so the spellings with a lower-case letter get a name of their own
+    ('GDK901o' -> 'GDK901_O').  Only groups with a member in a reaction are taken (species); a pair of settings
+    such as 'p' and 'P' is left to physical_case_names().  {} for a script without such names."""
+    groups = case_variants(elog_path)
+    if not groups:
+        return {}
+    in_reaction: set = set(); every: set = set()
+    with open(elog_path, encoding="latin-1") as fh:
+        for line in fh:
+            s = line.split(";")[0].strip()
+            if not s or s.startswith(("*", "#")):
+                continue
+            names = _NAME_TOK.findall(s)
+            every.update(n.upper() for n in names)
+            if "-->" in s and not re.match(r"^k\s*\[", s, re.I):
+                in_reaction.update(names)
+    out: dict = {}
+    for spellings in groups.values():
+        if not in_reaction & set(spellings):
+            continue
+        for n in spellings:
+            if n == n.upper():
+                continue
+            new = _case_safe(n)
+            while new.upper() in every:                    # a name of the script already reads like this one
+                new += "_"
+            every.add(new.upper())
+            out[n] = new
+    return out
+
+
+def apply_case_map(elog_path: str, names: dict) -> int:
+    """Rewrite one of JUICE's own elog files (never the user's script) with the names of species_case_map().
+    Comments and the column names inside INPUT(...) are left as they are.  Returns the number of names replaced."""
+    if not names:
+        return 0
+    count = 0
+    out = []
+    with open(elog_path, encoding="latin-1", newline="") as fh:
+        for line in fh:
+            body, sep, comment = line.partition(";")
+            if not body.strip():
+                out.append(line); continue
+            kept: list = []
+
+            def hold(mo):                                  # INPUT(col): an ENZ column, not a name of the model
+                kept.append(mo.group(0)); return f"\x00{len(kept) - 1}\x00"
+
+            def swap(mo):
+                nonlocal count
+                new = names.get(mo.group(0))
+                if new is None:
+                    return mo.group(0)
+                count += 1
+                return new
+            text = _NAME_TOK.sub(swap, _INPUT_ARG.sub(hold, body))
+            out.append(re.sub(r"\x00(\d+)\x00", lambda mo: kept[int(mo.group(1))], text) + sep + comment)
+    with open(elog_path, "w", encoding="latin-1", newline="") as fh:
+        fh.writelines(out)
+    return count
+
+
+PHYSICAL = ("P", "M", "T")        # pressure, air density, temperature: the settings every rate constant may use
+_NAME_TOK = re.compile(r"(?<![A-Za-z0-9_.])[A-Za-z][A-Za-z0-9_]*")
+_INPUT_ARG = re.compile(r"\bINPUT\s*\([^)]*\)", re.I)
+
+
+def physical_case_names(elog_path: str) -> dict:
+    """The names p, m and t (lower case) of a script: {'p': {'defined': ['p = INPUT(p)'], 'used': ['X = CONST(p*2)']}}.
+    EASY keeps 'p' and 'P' apart: with `P = CONST(1013.)`, `M = DENSITY(P,T)` and `p = INPUT(p)` the density is made
+    from 1013 hPa and 'p' is a setting nothing uses.  JUICE reads names without regard to case, takes 'p' for a
+    second definition of P (the last one wins) and makes M from the measured pressure: another model, without a
+    word (nonanal script of a colleague, 2 Dec 2026: M 0.9 - 1.1 % lower than in EASY).  The name of an ENZ column
+    inside INPUT(...) is not a setting and is not counted.  At most five lines are kept per name and kind."""
+    low = {n.lower() for n in PHYSICAL}
+    found: dict = {}
+
+    def note(name, kind, text):
+        lines = found.setdefault(name, {"defined": [], "used": []})[kind]
+        if len(lines) < 5:
+            lines.append(text[:100])
+
+    with open(elog_path, encoding="latin-1") as fh:
+        for line in fh:
+            s = line.split(";")[0].strip()
+            if not s or s.startswith(("*", "#")) or re.match(r"^(FILES|FACS)\s*\[", s, re.I):
+                continue
+            if not low & set(s):                              # most of the lines of a large mechanism
+                continue
+            m = re.match(r"^([A-Za-z][A-Za-z0-9_]*)\s*=(.*)$", s)
+            rk = re.match(r"^k\s*\[.*?\]\s*=(.*)$", s, re.I)
+            if m and m.group(1) in low:
+                note(m.group(1), "defined", s)
+            rhs = m.group(2) if m else (rk.group(1) if rk else s.replace("-/->", "-->"))
+            for tok in _NAME_TOK.findall(_INPUT_ARG.sub(" ", rhs)):
+                if tok in low:
+                    note(tok, "used", s)
+    return found
+
+
+def physical_case_warnings(elog_path: str) -> list:
+    """The lines to print for physical_case_names(): one per name, in plain words."""
+    out = []
+    for name, f in sorted(physical_case_names(elog_path).items()):
+        up = name.upper()
+        what = {"P": "the pressure", "M": "the air density", "T": "the temperature"}[up]
+        where = []
+        if f["defined"]:
+            where.append("defined in '" + "', '".join(f["defined"]) + "'")
+        if f["used"]:
+            where.append("used in '" + "', '".join(f["used"]) + "'")
+        out.append(f"P, M, T: the script writes '{name}' in lower case ({'; '.join(where)}). EASY keeps '{name}' and "
+                   f"'{up}' apart, and '{up}' is {what} of the rate constants; JUICE reads names without regard to "
+                   f"case and takes '{name}' for '{up}' (the last definition wins), so the run is not the model EASY "
+                   f"makes from this script. Check the script: write '{up}', or another name for what is meant.")
+    return out
+
+
 _OPEN = re.compile(r"^;#include\s+(.+?)\s*!\s*(.*?)\s*$")
 
 

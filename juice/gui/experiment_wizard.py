@@ -349,11 +349,17 @@ class StartPage(QWizardPage):
         fb = QPushButton("Import a FACSIMILE experiment …"); fb.clicked.connect(lambda: self.wiz.import_from_facsimile(self)); hb.addWidget(fb)
         fb.setToolTip("An experiment modelled with FACSIMILE earlier: its .easy and ENZ fill the steps (conditions from the ENZ, "
                       "chemistry, injections, chamber effects); everything stays editable")
+        self.run_as_is_btn = rb = QPushButton("Run an EASY or elog file as it is …")
+        rb.clicked.connect(lambda: self.wiz.run_easy_as_is()); hb.addWidget(rb)
+        rb.setToolTip("A script of your own goes to the solver unchanged, in a window of its own: nothing is rebuilt, "
+                      "the steps of this window are not used, and the output appears next to the file, as with EASY")
         hb.addStretch(); lay.addLayout(hb)
         lay.addWidget(_info("Wiki import and pasted notes read the action log (roof, humidification, injections), "
                             "switch to the archive for the measured conditions when the day folder exists, and leave "
                             "everything editable in the following steps. A FACSIMILE import reads the .easy and takes the "
-                            "measured conditions from the ENZ of that run."))
+                            "measured conditions from the ENZ of that run; it rebuilds the experiment in the steps of this "
+                            "window, which fits a file that follows the SAPHIR template. To run a script exactly as it is "
+                            "written, use 'Run an EASY or elog file as it is'."))
         hb2 = QHBoxLayout(); hb2.addWidget(QLabel("Template (optional)"))
         self.tpl_combo = QComboBox()
         self.templates = list_templates()

@@ -1,5 +1,7 @@
 """An existing EASY or elog file run as it is (juice.core.easy_direct): the file goes to the solver's preparation
-unchanged, in a copy; the originals are never touched.
+unchanged.  By default it runs in its own folder, as with EASY (the output next to the .easy and the ENZ); in
+another run folder it runs from a copy.  The file and its ENZ are never changed, and nothing is written into a
+folder that holds a FACSIMILE run of the same name.
 
 Until 1.0.1 the only route for such a file in the windows was "Import a FACSIMILE experiment", which translates the
 file into the SAPHIR template and writes a new EASY and ENZ; for a script outside the template the result is another
@@ -74,7 +76,9 @@ def test_an_elog_needs_no_include_folder_and_an_easy_finds_its_own(tmp_path):
     (tmp_path / "settings.toml").write_text(f'[paths]\ninclude_dir = "{empty.as_posix()}"\noutput_root = "{(tmp_path / "runs").as_posix()}"\n')
     toml = str(tmp_path / "settings.toml")
     from_elog = ed.prepare(str(tmp_path / "scene_04.elog"), toml=toml, kv_pd=False, log=_quiet)
-    assert from_elog["out_dir"] == str(tmp_path / "runs" / "scene_04")             # the default run folder
+    assert from_elog["out_dir"] == str(tmp_path) and from_elog["in_place"]         # the default run folder: the file's own
+    # the reference scene holds its FACSIMILE run: there the default is the project folder
+    assert ed.default_out_dir(os.path.join(SCENE, "scene_04.easy"), toml) == str(tmp_path / "runs" / "scene_04")
     from_easy = ed.prepare(os.path.join(SCENE, "scene_04.easy"), str(tmp_path / "from_easy"), kv_pd=False, log=_quiet)
     assert from_elog["summary"]["reactions"] == from_easy["summary"]["reactions"] > 50
     assert from_elog["summary"]["enz_columns"] == from_easy["summary"]["enz_columns"]
@@ -85,10 +89,33 @@ def test_an_elog_needs_no_include_folder_and_an_easy_finds_its_own(tmp_path):
         ed.prepare(str(tmp_path / "scene_04.easy"), str(tmp_path / "alone"), toml=toml, kv_pd=False, log=_quiet)
 
 
-def test_nothing_is_written_next_to_the_original_or_over_a_facsimile_run(tmp_path, capsys):
+def test_the_folder_of_the_file_is_the_run_folder_as_with_easy(tmp_path):
+    """A scenario folder holds the .easy and the ENZ, and all output appears there (F. Rohrer, 2 Dec 2026: the first
+    version refused the folder of the file always).  Nothing is copied and the two input files stay as they are."""
+    scenario = tmp_path / "scenario"
+    start = _own_script(str(scenario))
+    inputs = {f: open(scenario / f, "rb").read() for f in ("mine.easy", "exact_small.enz")}
+    assert ed.default_out_dir(start, exact_small.TOML) == str(scenario)
+    said = []
+    res = ed.prepare(start, toml=exact_small.TOML, solver="precise", kv_pd=False, log=said.append)
+    assert res["in_place"] and res["out_dir"] == str(scenario) and res["easy"] == start
+    assert res["enz"] == str(scenario / "exact_small.enz") and res["json"] == str(scenario / "mine.json")
+    assert any("nothing is copied, the output appears next to it" in line for line in said)
+    assert {f: open(scenario / f, "rb").read() for f in inputs} == inputs
+    assert sorted(os.listdir(scenario)) == ["exact_small.enz", "mine.easy", "mine.json", "mine_juice.canonical.elog", "mine_juice.elog"]
+    assert ed.verify(res["json"]) == []
+    # the same scenario as from a copy in another run folder
+    copy = ed.prepare(start, str(tmp_path / "run"), toml=exact_small.TOML, solver="precise", kv_pd=False, log=_quiet)
+    assert not copy["in_place"] and copy["summary"] == res["summary"]
+    # once FACSIMILE has run there, the folder is refused and the default goes to the project folder
+    (scenario / "mine.out").write_text("* Facsimile-Output / EASY Ver. 6.00\n")
+    assert os.path.dirname(ed.default_out_dir(start, exact_small.TOML)) != str(tmp_path) and ed.default_out_dir(start, exact_small.TOML).endswith("mine")
+    with pytest.raises(RuntimeError, match=r"\(the folder of the file\) holds a FACSIMILE run of the same name \(mine.out\)"):
+        ed.prepare(start, str(scenario), toml=exact_small.TOML, log=_quiet)
+
+
+def test_nothing_is_written_over_a_facsimile_run(tmp_path, capsys):
     start = _own_script(str(tmp_path / "original"))
-    with pytest.raises(RuntimeError, match="folder of mine.easy itself"):
-        ed.prepare(start, str(tmp_path / "original"), toml=exact_small.TOML, log=_quiet)
     fac = tmp_path / "facsimile_run"; fac.mkdir()
     (fac / "mine.fac").write_text("* Facsimile-Script / EASY Ver. 6.00\n")
     (fac / "mine.cs").write_text(" * Facsimile-Output / EASY Ver. 6.00\n")
