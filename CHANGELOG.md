@@ -4,7 +4,7 @@ One entry per release, newest first. The branch `main` always holds the latest r
 is on the branch `dev`. To update an installation, run `git pull` in the JUICE folder (and `pip install -e .`
 again if the entry says the dependencies changed).
 
-## On `dev`, not yet released
+## 1.0.2 — 4 December 2026
 
 - **Run an EASY or elog file as it is** (Chambers menu, File menu, `python -m juice.core.easy_direct`): a script
   of your own goes to the solver unchanged and runs in its own folder, as with EASY (output next to the `.easy`
