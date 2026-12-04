@@ -182,6 +182,9 @@ RUN_OPTIONS = {"live_settings": "True (default): settings that depend on species
                                 "table in the .cs.h5 under the name of its text file",
                "h5_dtype": "float32 (default) or float64 for the .cs.h5",
                "h5_compress": "True: zlib in the .cs.h5 (smaller, slower)",
+               "rate_tables": "True / False: write the rate tables .kv and .pd (without it: as export_kv_pd says)",
+               "rate_npz": "True / False: write <name>_kinetics.npz and <name>_reactions.csv, the rate files the viewer "
+                           "reads for Process Analysis, Reactivity and Pathways (without it: as export_kv_pd says)",
                "koh_column": "True: the OH reactivity [1/s] as column KOH of the results (needs no rate files)",
                "koh_species": "name of the OH radical for koh_column and the kOH of the .pd (default OH, else GHO)"}
 

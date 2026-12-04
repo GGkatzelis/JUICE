@@ -3734,7 +3734,13 @@ class ScenarioRunner:
         # of k x the other reactants, from the same rate constants as the rate files, so the same numbers as the
         # column kOH of the .pd.  It needs no .kv / .pd: without the rate files only the rate constants of the
         # reactions of OH are kept.  The rate constants are then evaluated before the .cs is written.
-        _want_rates = bool(self.cfg.get('export_kv_pd', False))
+        # The rate output has two parts that can be chosen apart: the tables .kv / .pd (option rate_tables) and the
+        # viewer's rate files <stem>_kinetics.npz + <stem>_reactions.csv (option rate_npz).  Without these options
+        # both follow export_kv_pd, as before.
+        _base_rates = _as_bool(self.cfg.get('export_kv_pd'), False)
+        _want_tables = _as_bool(self.cfg.get('rate_tables'), _base_rates)
+        _want_npz = _as_bool(self.cfg.get('rate_npz'), _base_rates)
+        _want_rates = _want_tables or _want_npz
         _kin = None
         if _as_bool(self.cfg.get('koh_column'), False):
             try:
@@ -3769,7 +3775,12 @@ class ScenarioRunner:
         if _want_rates:
             if _kin is None or _kin.get('koh_only'):
                 _kin = self._kinetics_compute(df)
-            self._kinetics_write(df, _kin)
+            self._kinetics_write(df, _kin, tables=_want_tables, npz=_want_npz)
+            if not _want_tables:
+                print("  (.kv / .pd tables not written: option rate_tables is off)")
+            if not _want_npz:
+                print("  (rate files of the viewer, _kinetics.npz and _reactions.csv, not written: option rate_npz is "
+                      "off; Process Analysis, Reactivity and Pathways need them)")
         else:
             print("  (kv/pd export skipped — tick 'Also write the reaction rates and production/loss "
                   "budgets' on the Run step, or set \"export_kv_pd\": true in the scenario JSON)")
@@ -4089,9 +4100,10 @@ class ScenarioRunner:
         return {'koh': _kOH_arr, 'koh_only': False, 'oh_name': _oh_name, 'n_oh': len(_oh_rx),
                 'k_arr': k_arr, 'v_arr': v_arr}
 
-    def _kinetics_write(self, df, kin):
+    def _kinetics_write(self, df, kin, tables=True, npz=True):
         """Write the rate files from the arrays of _kinetics_compute: <stem>_kinetics.npz and <stem>_reactions.csv
-        (what the viewer reads), and the .kv / .pd tables (text, or groups of the .cs.h5 with output_format h5)."""
+        (what the viewer reads; `npz`), and the .kv / .pd tables (text, or groups of the .cs.h5 with output_format
+        h5; `tables`)."""
         k_arr, v_arr = kin['k_arr'], kin['v_arr']
         n_t, n_rxn = k_arr.shape
         _kOH_arr = kin.get('koh')
@@ -4110,21 +4122,24 @@ class ScenarioRunner:
                                    "rate_expression": rate_e[:120]})
 
         # ── SAVE NPZ (internal format) ────────────────────────────────────────────
-        npz_path = os.path.join(self.root, f"{self._stem}_kinetics.npz")
-        np.savez_compressed(npz_path,
-                            time_s=self.sol.t.astype(np.float64),
-                            k_values=k_arr.astype(np.float32),
-                            turnovers=v_arr.astype(np.float32),
-                            reaction_labels=np.array(rxn_labels))
-        print(f"  ... Kinetics saved to {npz_path}  "
-              f"({n_rxn} reactions × {n_t} timesteps, float32)")
+        if npz:
+            npz_path = os.path.join(self.root, f"{self._stem}_kinetics.npz")
+            np.savez_compressed(npz_path,
+                                time_s=self.sol.t.astype(np.float64),
+                                k_values=k_arr.astype(np.float32),
+                                turnovers=v_arr.astype(np.float32),
+                                reaction_labels=np.array(rxn_labels))
+            print(f"  ... Kinetics saved to {npz_path}  "
+                  f"({n_rxn} reactions × {n_t} timesteps, float32)")
 
-        man_path = os.path.join(self.root, f"{self._stem}_reactions.csv")
-        man_df = pd.DataFrame(rows_manifest)
-        with open(man_path, 'w', newline='', encoding='utf-8') as _mfh:
-            _mfh.write(f"# {_juice_header(self._stem, getattr(self, '_ode_backend', 'python'))}\n")
-            man_df.to_csv(_mfh, index=False)
-        print(f"  ... Reaction manifest saved to {man_path}")
+            man_path = os.path.join(self.root, f"{self._stem}_reactions.csv")
+            man_df = pd.DataFrame(rows_manifest)
+            with open(man_path, 'w', newline='', encoding='utf-8') as _mfh:
+                _mfh.write(f"# {_juice_header(self._stem, getattr(self, '_ode_backend', 'python'))}\n")
+                man_df.to_csv(_mfh, index=False)
+            print(f"  ... Reaction manifest saved to {man_path}")
+        if not tables:
+            return
 
         # ── KV: rate constants and turnover rates per reaction ────────────────────
         print("  ... writing kv (k-values + turnovers per reaction)...")

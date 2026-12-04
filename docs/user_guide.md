@@ -40,6 +40,16 @@ It stays open, so the next window is one click away. The Chambers circle opens t
   `.elog` in the experiment window with the FACSIMILE import open on it.
 - **Shortcuts are not in git.** They hold this PC's paths, so run the script once after cloning.
   It also removes the separate "JUICE Results" icon of earlier versions.
+- **Which JUICE is running, and is there a newer one?** The start window names the version and its date, and
+  below it one line says what the check for a new version found: *Checked at github.com/…: version … is the
+  newest release*, or *An update is available: version … (installed: …)* with how to get it (`git pull` in the
+  JUICE folder; *what is new* opens the changelog), or *The check for a new version did not work* with the
+  reason (no network, for example). The check asks the repository site, not your local copy, in the background
+  and at most once a day; *check now* asks again at once. JUICE never updates itself. A working copy on a
+  branch (`dev`) is also told whether it has the newest state of that branch. To switch the check off:
+  `check = false` under `[updates]` in `settings.toml`; from a terminal `python -m juice.core.update_check`
+  asks and prints the answer. The small windows shown while a JUICE window opens carry the version and its
+  date in brackets right of the name.
 
 ### The experiment window
 ```powershell
@@ -162,8 +172,10 @@ columns.
   rebuilding the files from the template. Its dialog compares the rebuilt files with yours; when they differ
   it says so in one red sentence above the buttons, and then this route is the one that runs your file.
 - **What you choose:** the file (`.easy` or `.elog`), its ENZ (found from `FILES[ENZ]`), include folders (for an
-  `.easy`; an `.elog` holds its include files), the run folder, the solver profile, whether the reaction
-  rates are written, the kind of result files, and whether the OH reactivity is written as a column.
+  `.easy`; an `.elog` holds its include files), the run folder, the solver profile (TWOSTEP is proposed: a
+  script that comes here is usually a large one), the result files, and three boxes, all ticked when the
+  window opens: the reaction rates in a npz file, the OH reactivity as a column, and the log of the window as a
+  text file.
 - **Include folders without picking them:** a line `;EASY_DIR=dir1;dir2` in the `.easy` names folders for its
   include files (a comment for EASY and FACSIMILE; names that are not absolute are relative to the folder of
   the `.easy`), and so does the environment variable `EASY_DIR` (folders separated by `;`). The search order
@@ -171,18 +183,30 @@ columns.
   JUICE's include folder; every folder below them is searched too, and the first hit is taken. The log lists
   every include file with the folder it came from and says when the same name exists in another folder. The
   import of a FACSIMILE experiment uses the same folders.
-- **Result files:** *Text files* are `<name>.cs`, `.kv` and `.pd` as before. *One compact file* writes the same
-  three tables into `<name>.cs.h5` (HDF5, one block per column, numbers with 7 digits) and no text files; a
-  large run is then written in a fraction of the time and space, and one column is read without reading the
-  rest. *Both* writes both. The viewer opens either kind, and everything that reads a `.cs`, `.kv` or `.pd` in
-  JUICE finds the table in the `.cs.h5` under the name of the text file. Programs outside JUICE, and the
-  comparison with FACSIMILE, need the text files; `python -m juice.core.juice_h5 convert <name>.cs` makes the
-  compact file from text files afterwards. From code or a scenario file the option is `output_format`
-  (`cs`, `h5`, `both`).
+- **Result files:** two things are chosen in one list. What is written: the results only (concentrations and
+  settings, the table `cs`), or the results and the rate tables (`kv`: rate constant and turnover of every
+  reaction; `pd`: production and destruction of every species). And the kind of file: text (`<name>.cs`, `.kv`,
+  `.pd`), compact, or both. The compact file `<name>.cs.h5` is ONE file that holds the tables `cs`, `kv` and
+  `pd` (HDF5, one block per column, numbers with 7 digits); there is no separate `kv` or `pd` file. A large run
+  is then written in a fraction of the time and space, and one column is read without reading the rest. The
+  window proposes results and rate tables in the compact file. The viewer opens either kind, and everything
+  that reads a `.cs`, `.kv` or `.pd` in JUICE finds the table in the `.cs.h5` under the name of the text file.
+  Programs outside JUICE, and the comparison with FACSIMILE, need the text files;
+  `python -m juice.core.juice_h5 convert <name>.cs` makes the compact file from text files afterwards. Options
+  from code or in a scenario file: `output_format` (`cs`, `h5`, `both`) and `rate_tables` (true, false).
+- **The reaction rates in a npz file:** `<name>_kinetics.npz` and `<name>_reactions.csv`. Process Analysis,
+  Reactivity and Pathways in the viewer read these two files and nothing else, so the box decides whether those
+  tabs have data. It is independent of the rate tables: the tables are for you and for other programs, the npz
+  file is for the viewer. Option: `rate_npz`. (In the other windows one box, *Also write the reaction rates*,
+  still switches the tables and the npz file together: `export_kv_pd`.)
 - **OH reactivity as a column:** with the box ticked the results get a column `KOH` (1/s): the sum over the
   reactions of OH of rate constant × the other reactants, at every output time, from the same rate constants as
   the rate files (it equals the column `kOH` of the `.pd`). It needs no rate files. The OH radical is the species
   `OH`, or `GHO` in a script with GECKO-A names; the option `koh_species` names another one. Option: `koh_column`.
+- **The log as a text file:** with the box ticked, `<name>_juice.log` in the run folder holds every line of the
+  log of the window, each with the time at which it came. Its head names the JUICE version and the command of
+  the run; its last line says how the run ended and after what time. The file is written line by line, so you
+  (or somebody who helps you) can open it while the run goes on. A new run of the same file replaces it.
 - **Species held to measurements:** a species defined by `X = CONST(...)` from an ENZ column is not integrated
   but held to that value in every row, also when the value comes through a setting of its own name
   (`NO_in = INPUT(M_NO)`, `NO = CONST(NO_in*1e-9*M)`). The log names the first value used for each

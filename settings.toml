@@ -9,6 +9,14 @@
 #   output_root = "D:\\my experiments"
 # Any key in the .local.toml overrides the value here.
 
+[updates]
+# The start window asks the repository site once a day whether there is a newer release and says what came out
+# in one line (the newest release is installed / an update is available / the check did not work).  JUICE never
+# updates itself.  check = false: nothing is asked (the line then says so and offers "check now").
+check = true
+repository = "https://github.com/GGkatzelis/JUICE"
+interval_hours = 24
+
 [comparison]
 favorites = "['OH', 'HO2', 'RO2', 'NO', 'NO2', 'O3', 'Ox', 'NOx', 'NOy', 'HONO', 'kOH', 'HV', 'T', 'k(NO2+HV-->NO+O3)']"
 

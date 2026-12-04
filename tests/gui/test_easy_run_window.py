@@ -54,15 +54,25 @@ def test_choosing_a_file_fills_the_rest(app, settings, tmp_path):
     assert "a FACSIMILE run of the same name is in the folder of the file (scene_04.fac, scene_04.out, scene_04.cs)" in w.found.text()
     w.file.setText(start); w._file_changed(start)
     assert [w.solver.itemData(i) for i in range(w.solver.count())] == ["fast", "precise", "twostep"]
-    w.out.setText(str(tmp_path / "run")); w.kvpd.setChecked(False); w.solver.setCurrentIndex(w.solver.findData("precise"))
+    # what this window proposes: TWOSTEP, one compact file with the rate tables, the npz file of the viewer, the KOH
+    # column and the log as a file
+    assert w.solver.currentData() == "twostep" and w.output.currentData() == "h5+rates"
+    assert w.npz.isChecked() and w.koh.isChecked() and w.logbox.isChecked()
+    assert w.log_path() == str(tmp_path / "original" / "mine_juice.log")
+    assert [w.output.itemData(i) for i in range(w.output.count())] == ["text", "h5", "text+rates", "h5+rates", "both", "both+rates"]
+    cmd = w.command()
+    assert cmd[cmd.index("--solver") + 1] == "twostep" and cmd[cmd.index("--output") + 1] == "h5"
+    assert "--tables" in cmd and "--npz" in cmd and "--koh" in cmd
+    # every choice apart: the kind of file, the rate tables, the npz file, the KOH column
+    w.out.setText(str(tmp_path / "run")); w.npz.setChecked(False); w.solver.setCurrentIndex(w.solver.findData("precise"))
+    w.output.setCurrentIndex(w.output.findData("text")); w.koh.setChecked(False)
     cmd = w.command()
     assert cmd[0] == start and cmd[cmd.index("--out") + 1] == str(tmp_path / "run") and "--run" in cmd
-    assert cmd[cmd.index("--solver") + 1] == "precise" and "--no-kvpd" in cmd and "--enz" in cmd
-    # result files and the OH reactivity column: text files and no column unless chosen
-    assert "--output" not in cmd and "--koh" not in cmd
-    w.output.setCurrentIndex(w.output.findData("h5")); w.koh.setChecked(True)
+    assert cmd[cmd.index("--solver") + 1] == "precise" and "--enz" in cmd
+    assert cmd[cmd.index("--output") + 1] == "text" and "--no-tables" in cmd and "--no-npz" in cmd and "--koh" not in cmd
+    w.output.setCurrentIndex(w.output.findData("both+rates")); w.npz.setChecked(True); w.koh.setChecked(True)
     cmd = w.command()
-    assert cmd[cmd.index("--output") + 1] == "h5" and "--koh" in cmd
+    assert cmd[cmd.index("--output") + 1] == "both" and "--tables" in cmd and "--npz" in cmd and "--koh" in cmd
     elog = tmp_path / "x.elog"
     shutil.copy(os.path.join(IDL, "scene_04", "scene_04.elog"), elog)
     w.file.setText(str(elog)); w._file_changed(str(elog))
@@ -80,7 +90,8 @@ def test_prepare_and_run_from_the_window(app, settings, tmp_path, monkeypatch):
     assert started == ["Choose the .easy or .elog file first."]
     start = _script(str(tmp_path / "original"))
     w.file.setText(start); w._file_changed(start)
-    w.out.setText(str(tmp_path / "run")); w.kvpd.setChecked(False)
+    w.out.setText(str(tmp_path / "run")); w.npz.setChecked(False)
+    w.output.setCurrentIndex(w.output.findData("text")); w.solver.setCurrentIndex(w.solver.findData("fast"))
     w.start()
     assert not w.go.isEnabled() and w.stop_btn.isEnabled()
     limit = time.time() + 300
@@ -91,6 +102,12 @@ def test_prepare_and_run_from_the_window(app, settings, tmp_path, monkeypatch):
     assert os.path.isfile(tmp_path / "run" / "mine.cs") and not os.path.exists(tmp_path / "original" / "mine.cs")
     log = w.log.toPlainText()
     assert "[easy_direct] reactions: 8" in log and "[idl_parser]   [OK]" not in log
+    # the log of the window is in the run folder as a text file: the same lines, each with its time, and the end
+    written = (tmp_path / "run" / "mine_juice.log").read_text(encoding="utf-8")
+    assert written.startswith("JUICE ") and "command: python -u -m juice.core.easy_direct" in written
+    body = [ln[10:] for ln in written.split("\n\n", 1)[1].splitlines()]
+    assert [ln for ln in body if not ln.startswith("[window] ")] == [ln for ln in log.splitlines() if not ln.startswith("[window] ")]
+    assert "[window] done: " in body[-1] and "s after the start)" in body[-1] and w._log_fh is None
     # a run folder that holds a FACSIMILE run of the same name is refused, with the reason in the log
     fac = tmp_path / "facsimile_run"; fac.mkdir(); (fac / "mine.out").write_text("* Facsimile-Output / EASY Ver. 6.00\n")
     w.out.setText(str(fac)); w.start()
@@ -99,6 +116,7 @@ def test_prepare_and_run_from_the_window(app, settings, tmp_path, monkeypatch):
         app.processEvents(); time.sleep(0.05)
     app.processEvents()
     assert w.status.text().startswith("✖ not prepared") and "NOT PREPARED" in w.log.toPlainText()
+    assert sorted(os.listdir(fac)) == ["mine.out"]              # no log of JUICE in the folder of a FACSIMILE run
     w.close()
 
 
@@ -132,6 +150,40 @@ def test_names_that_differ_only_in_case_are_shown_above_the_log(app, settings, t
     log = w.log.toPlainText()
     assert log.count("keeps these as different species") == 10 and "more names of this kind" in log and "[idl_parser] done" in log
     w._proc = None
+    w.close()
+
+
+def test_the_log_of_the_window_is_written_as_a_file_while_the_run_goes_on(app, settings, tmp_path):
+    """The lines of the log window as <name>_juice.log in the run folder, each with its time, readable during the run
+    (asked for to have the proceedings of a run looked at while it goes on; F. Rohrer, 3 Dec 2026)."""
+    class Out:
+        def __init__(self, text): self.text = text
+        def readAllStandardOutput(self): return self.text.encode("utf-8")
+    w = erw.EasyRunWindow(_script(str(tmp_path / "original")), exact_small.TOML)
+    path = tmp_path / "original" / "mine_juice.log"
+    assert w.logbox.isChecked() and w.log_path() == str(path)
+    w._log_open(["x.easy", "--out", "a folder"])
+    w._proc = Out("[easy_direct] file  : x.easy\n[idl_parser]   [OK] A + B --> C\n[idl_parser] done\n")
+    w._on_output()
+    during = path.read_text(encoding="utf-8")                   # read while the file is still open for the run
+    assert w._log_fh is not None and 'command: python -u -m juice.core.easy_direct x.easy --out "a folder"' in during
+    lines = during.split("\n\n", 1)[1].splitlines()
+    assert [ln[10:] for ln in lines] == [f"[window] this log is also written to {path}", "[easy_direct] file  : x.easy", "[idl_parser] done"]
+    assert all(ln[2] == ":" and ln[5] == ":" and ln[8:10] == "  " for ln in lines)
+    assert w.log.toPlainText().splitlines() == [ln[10:] for ln in lines]
+    w._proc = None
+    w._on_finished(1, None)
+    assert w._log_fh is None and "[window] ✖ the run ended with exit code 1" in path.read_text(encoding="utf-8").splitlines()[-1]
+    w._say("a line after the run")                              # the comparison with FACSIMILE writes after the run
+    assert path.read_text(encoding="utf-8").splitlines()[-1][10:] == "a line after the run"
+    # box not ticked: no file; a folder with a FACSIMILE run of the same name: no file either
+    other = tmp_path / "other"; w.out.setText(str(other)); w.logbox.setChecked(False)
+    w._log_open([]); w._say("only in the window")
+    assert not other.exists() and w._log_file == ""
+    w.logbox.setChecked(True)
+    fac = tmp_path / "facsimile_run"; fac.mkdir(); (fac / "mine.out").write_text("* Facsimile-Output / EASY Ver. 6.00\n")
+    w.out.setText(str(fac)); w._log_open([]); w._say("only in the window")
+    assert sorted(os.listdir(fac)) == ["mine.out"]
     w.close()
 
 
@@ -181,7 +233,8 @@ def test_compare_with_facsimile_after_a_run_of_a_reference_scene(app, settings, 
     w = erw.EasyRunWindow(os.path.join(scene, "scene_04.elog"), exact_small.TOML)
     assert w.reference_cs() == os.path.join(scene, "scene_04.cs") and "FACSIMILE results found" in w.found.text()
     assert not w.cmp_btn.isEnabled()
-    w.out.setText(str(tmp_path / "run")); w.kvpd.setChecked(False)
+    w.out.setText(str(tmp_path / "run")); w.npz.setChecked(False)
+    w.output.setCurrentIndex(w.output.findData("text")); w.solver.setCurrentIndex(w.solver.findData("fast"))
     w.start()
     limit = time.time() + 400
     while w._proc.state() != QProcess.ProcessState.NotRunning and time.time() < limit:
@@ -196,3 +249,40 @@ def test_compare_with_facsimile_after_a_run_of_a_reference_scene(app, settings, 
     own = erw.EasyRunWindow("", exact_small.TOML)
     assert own.reference_cs() == ""
     w.close(); own.close()
+
+
+def test_paths_are_written_in_one_way(app, settings, tmp_path, monkeypatch):
+    """A path reads the same wherever it stands: with the separators of the system.  Qt's file dialogs return '/',
+    os.path writes the system's; before, one window showed both (F. Rohrer, 3 Dec 2026)."""
+    from PyQt6.QtWidgets import QFileDialog
+    from juice.gui import juice_theme as theme
+    start = _script(str(tmp_path / "original"))
+    w = erw.EasyRunWindow(start.replace(os.sep, "/"), exact_small.TOML)          # as a file dialog of Qt gives it
+    assert w.file.text() == os.path.normpath(start) and w.command()[0] == os.path.normpath(start)
+    w.close()
+    # every file dialog of JUICE: the four static functions are wrapped once by the theme
+    slashed = str(tmp_path / "original" / "mine.easy").replace(os.sep, "/")
+    monkeypatch.setattr(theme, "_NATIVE_DIALOGS", False)
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", staticmethod(lambda *a, **k: (slashed, "")))
+    monkeypatch.setattr(QFileDialog, "getOpenFileNames", staticmethod(lambda *a, **k: ([slashed, slashed], "")))
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", staticmethod(lambda *a, **k: ("", "")))
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", staticmethod(lambda *a, **k: os.path.dirname(slashed)))
+    theme.native_file_dialogs()
+    assert QFileDialog.getOpenFileName(None, "x")[0] == os.path.normpath(slashed)
+    assert QFileDialog.getOpenFileNames(None, "x")[0] == [os.path.normpath(slashed)] * 2
+    assert QFileDialog.getSaveFileName(None, "x") == ("", "")                     # a cancelled dialog stays empty
+    assert QFileDialog.getExistingDirectory(None, "x") == os.path.normpath(os.path.dirname(slashed))
+
+
+def test_the_loading_windows_name_the_version(app):
+    """Right of the name JUICE, in brackets: the version and its date; a checkout that is ahead of the release says
+    what it is in a small line below (the box of the viewer)."""
+    from juice import version
+    from juice.gui.loading_box import LoadingBox
+    which = f"(version {version.__version__} of {version.__date__})"
+    box = LoadingBox.start("opening results")
+    assert which in box.title_label.text() and box.title_label.text().index("JUICE") < box.title_label.text().index(which)
+    assert version.describe().startswith(f"version {version.__version__} of {version.__date__}")
+    box.close()
+    from juice.gui.juice_loading import LoadingWindow                     # the card "Opening the ... window"
+    assert LoadingWindow.version_text() == which

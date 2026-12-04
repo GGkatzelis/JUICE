@@ -29,6 +29,20 @@ _APP = None                      # the QApplication this module created, if it h
 BOX_W, BOX_H = 480, 150          # fixed: the box never grows or shrinks with its text
 
 
+_VERSION = {}
+
+
+def _version_line(full: bool) -> str:
+    """'version 1.0.1 of 2026-12-01'; with `full` also what a checkout ahead of the release is (juice.version.describe)."""
+    if full not in _VERSION:
+        try:
+            from juice import version as v
+            _VERSION[full] = v.describe(short=True) if full else f"version {v.__version__} of {v.__date__}"
+        except Exception:
+            _VERSION[full] = ""
+    return _VERSION[full]
+
+
 class LoadingBox(QWidget):
     def __init__(self, title: str):
         super().__init__(None, Qt.WindowType.SplashScreen | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.FramelessWindowHint)
@@ -47,7 +61,15 @@ class LoadingBox(QWidget):
         if not pm.isNull():
             logo.setPixmap(pm.scaledToHeight(40, Qt.TransformationMode.SmoothTransformation))
         head.addWidget(logo)
-        t = QLabel(f"<b style='color:{ACCENT}; font-size: 13pt;'>JUICE</b> &nbsp; {title}"); head.addWidget(t, stretch=1)
+        tv = QVBoxLayout(); tv.setSpacing(0)
+        # which JUICE this is: the version and its date right of the name, in brackets
+        self.title_label = QLabel(f"<b style='color:{ACCENT}; font-size: 13pt;'>JUICE</b> "
+                                  f"<span style='color:#777; font-size: 9pt;'>({_version_line(False)})</span> &nbsp; {title}")
+        tv.addWidget(self.title_label)
+        # a copy that is ahead of the release (a branch, changed files) says so here; filled in by start()
+        self.version = QLabel(""); self.version.setStyleSheet("color: #777; font-size: 8pt;")
+        tv.addWidget(self.version)
+        head.addLayout(tv, stretch=1)
         lay.addLayout(head)
         self.msg = QLabel("starting …"); self.msg.setFixedHeight(20); lay.addWidget(self.msg)
         self.bar = QProgressBar(); self.bar.setRange(0, 0); self.bar.setTextVisible(False); self.bar.setFixedHeight(10); lay.addWidget(self.bar)
@@ -72,6 +94,10 @@ class LoadingBox(QWidget):
         except Exception:
             pass
         box = cls(title); box.show(); app.processEvents()
+        fm = box.version.fontMetrics()                 # asking git takes a moment: after the box is on the screen
+        extra = _version_line(True).partition(" · ")[2]              # 'dev 6b84218 of 2026-12-03 + changes', or ''
+        box.version.setText(fm.elidedText(extra, Qt.TextElideMode.ElideRight, BOX_W - 100))
+        app.processEvents()
         return box
 
     def step(self, message: str, percent: Optional[int] = None, why: str = ""):

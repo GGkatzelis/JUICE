@@ -1,7 +1,15 @@
 """Run an existing EASY or elog file as it is.
 
     python -m juice.core.easy_direct <file.easy | file.elog> [--enz FILE] [--out DIR] [--include DIR ...]
-                                     [--toml FILE] [--solver fast|precise|twostep] [--no-kvpd] [--run]
+                                     [--toml FILE] [--solver fast|precise|twostep] [--run]
+                                     [--output text|h5|both] [--no-tables] [--no-npz] [--no-kvpd] [--koh]
+
+What a run writes is chosen in three independent parts: the kind of result files (--output: text .cs/.kv/.pd, one
+compact <stem>.cs.h5 that holds the same tables, or both), whether the rate tables .kv and .pd are written
+(--no-tables: results only), and whether the rate files of the viewer are written (--no-npz: no
+<stem>_kinetics.npz / <stem>_reactions.csv, which Process Analysis, Reactivity and Pathways read).  --no-kvpd is
+both --no-tables and --no-npz.  The choices are written into the scenario JSON, so a later run of the JSON alone
+writes the same files.
 
 The file is handed to the solver's preparation unchanged: nothing is translated into an experiment description and
 written again.  That is what a script outside the SAPHIR template of the IDL tools needs (the chemistry written in the
@@ -93,12 +101,14 @@ def default_out_dir(start_file: str, toml: str = "") -> str:
 
 
 def prepare(start_file: str, out_dir: str = "", enz: str = "", include_dirs: Iterable[str] = (), toml: str = "",
-            solver: Optional[str] = None, kv_pd: bool = True, log: Callable[[str], None] = print) -> Dict:
+            solver: Optional[str] = None, kv_pd: bool = True, log: Callable[[str], None] = print,
+            options: Optional[Dict] = None) -> Dict:
     """Prepare the scenario of the start file (.easy or .elog) in `out_dir`: in the folder of the file itself
     (nothing is copied, the output appears next to it), or in another folder, into which the file and its ENZ are
     copied first.  Returns {"json", "out_dir", "stem", "easy", "enz", "in_place", "summary", "built_from"}.  Raises
     FileNotFoundError for a missing input or include file, RuntimeError when the run folder holds a FACSIMILE run
-    of the same name."""
+    of the same name.  `options` are run options written into the scenario (output_format, rate_tables, rate_npz,
+    koh_column, …), so that the scenario file alone repeats the run with the same output."""
     start_file = os.path.abspath(start_file)
     if not os.path.isfile(start_file):
         raise FileNotFoundError(start_file)
@@ -149,6 +159,8 @@ def prepare(start_file: str, out_dir: str = "", enz: str = "", include_dirs: Ite
              "toml": toml_abs, "toml_sha256": sha256(toml_abs) if toml_abs and os.path.isfile(toml_abs) else "",
              "include_dirs": extra + [paths["include_dir"]], "easy_version": version or ""}
     cfg["built_from"] = built
+    for k, v in (options or {}).items():
+        cfg[k] = v
     with open(js, "w", encoding="utf-8") as fh:
         json.dump(cfg, fh, indent=1, default=str)
     summary = summarize(cfg)
@@ -277,29 +289,39 @@ def main(argv=None) -> int:
     ap.add_argument("--include", action="append", default=[], metavar="DIR", help="folder with include files (repeatable; an .elog needs none)")
     ap.add_argument("-t", "--toml", default="", help="settings file (default: JUICE's settings.toml)")
     ap.add_argument("--solver", choices=["fast", "precise", "twostep"], default=None, help="solver profile (default: the settings file's)")
-    ap.add_argument("--no-kvpd", action="store_true", help="do not write the reaction rates (.kv, .pd, rate files)")
+    ap.add_argument("--no-kvpd", action="store_true", help="no reaction rates at all: neither the tables .kv / .pd nor the rate files of the viewer")
     ap.add_argument("--output", choices=["text", "h5", "both"], default="text",
                     help="result files: text = .cs/.kv/.pd (default); h5 = one compact <stem>.cs.h5 that holds the "
-                         "three tables; both")
+                         "same tables; both")
+    ap.add_argument("--tables", dest="tables", action="store_true", default=None, help="write the rate tables .kv and .pd (default, unless --no-kvpd)")
+    ap.add_argument("--no-tables", dest="tables", action="store_false", help="results only: no .kv and .pd tables")
+    ap.add_argument("--npz", dest="npz", action="store_true", default=None,
+                    help="write the rate files of the viewer, <stem>_kinetics.npz and <stem>_reactions.csv (default, unless --no-kvpd)")
+    ap.add_argument("--no-npz", dest="npz", action="store_false", help="no rate files of the viewer (Process Analysis, Reactivity and Pathways stay empty)")
     ap.add_argument("--koh", action="store_true", help="write the OH reactivity as column KOH of the results")
     ap.add_argument("--run", action="store_true", help="run the solver after the preparation")
     a = ap.parse_args(argv)
     toml = a.toml or sp.pick_toml([])
     say = lambda s: print(s, flush=True)
+    tables = (not a.no_kvpd) if a.tables is None else a.tables
+    npz = (not a.no_kvpd) if a.npz is None else a.npz
+    options = {}
+    if tables != npz:                                  # chosen apart; otherwise export_kv_pd says it, as before
+        options["rate_tables"] = tables
+        options["rate_npz"] = npz
+    if a.output != "text":
+        options["output_format"] = a.output
+    if a.koh:
+        options["koh_column"] = True
     try:
-        res = prepare(a.file, a.out, a.enz, a.include, toml, a.solver, not a.no_kvpd, log=say)
+        res = prepare(a.file, a.out, a.enz, a.include, toml, a.solver, tables or npz, log=say, options=options)
     except (FileNotFoundError, RuntimeError) as e:
         say(f"[easy_direct] NOT PREPARED: {e}")
         return 2
     say(f"[easy_direct] scenario: {res['json']}")
     if not a.run:
         return 0
-    options = {}
-    if a.output != "text":
-        options["output_format"] = a.output
-    if a.koh:
-        options["koh_column"] = "true"
-    rc = run(res["json"], toml, a.solver, log=say, options=options)
+    rc = run(res["json"], toml, a.solver, log=say)
     say(f"[easy_direct] solver exit code {rc}; results: {result_file(res['out_dir'], res['stem'])}")
     return rc
 

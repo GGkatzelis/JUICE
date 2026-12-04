@@ -176,3 +176,24 @@ def test_an_include_file_is_found_through_easy_dir_and_the_report_says_where(tmp
     assert "EASY_DIR: " + str(tmp_path / "my_mechanisms") in log
     assert "include files: 1, taken from 1 folder(s)" in log and "the same name is also in" in log
     assert ed.include_lines([]) == ["include files: none (the file holds everything itself)"]
+
+
+def test_the_choice_of_the_output_is_written_into_the_scenario(tmp_path):
+    """What a run writes (kind of file, rate tables, rate files of the viewer, KOH column) is part of the scenario
+    file, so the file alone repeats the run with the same output."""
+    start = _own_script(str(tmp_path / "a"))
+    assert ed.main([start, "--toml", exact_small.TOML, "--output", "h5", "--no-npz", "--koh"]) == 0
+    with open(str(tmp_path / "a" / "mine.json"), encoding="utf-8") as fh:
+        cfg = json.load(fh)
+    assert cfg["output_format"] == "h5" and cfg["rate_tables"] is True and cfg["rate_npz"] is False
+    assert cfg["koh_column"] is True and cfg["export_kv_pd"] is True
+    start = _own_script(str(tmp_path / "b"))
+    assert ed.main([start, "--toml", exact_small.TOML]) == 0                       # nothing chosen: as before
+    with open(str(tmp_path / "b" / "mine.json"), encoding="utf-8") as fh:
+        cfg = json.load(fh)
+    assert cfg["export_kv_pd"] is True and not any(k in cfg for k in ("output_format", "rate_tables", "rate_npz", "koh_column"))
+    start = _own_script(str(tmp_path / "c"))
+    assert ed.main([start, "--toml", exact_small.TOML, "--no-kvpd"]) == 0
+    with open(str(tmp_path / "c" / "mine.json"), encoding="utf-8") as fh:
+        cfg = json.load(fh)
+    assert cfg["export_kv_pd"] is False and "rate_tables" not in cfg

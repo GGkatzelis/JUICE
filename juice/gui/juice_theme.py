@@ -22,6 +22,7 @@ HERE = _JUICE_ROOT
 LOGO = os.path.join(HERE, "JUICE Logo.png")
 ICON = os.path.join(HERE, "JUICE.ico")          # multi-size icon: Windows takes the taskbar image from here
 ACCENT, ACCENT_DARK, ACCENT_SOFT = "#6b3e85", "#4a3e85", "#efe6f7"
+CHECK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "checkmark.png").replace("\\", "/")   # QSS wants '/'
 
 QSS = f"""
 QWidget {{ background: #ffffff; color: #222222; }}
@@ -44,9 +45,16 @@ QPushButton#primary {{ background: {ACCENT}; color: #ffffff; font-weight: bold; 
 QPushButton#primary:hover {{ background: {ACCENT_DARK}; }}
 QPushButton#primary:disabled {{ background: #c4c4c4; color: #ffffff; }}
 QCheckBox, QRadioButton {{ background: transparent; color: #222222; }}
+QCheckBox::indicator, QGroupBox::indicator, QTableView::indicator, QListView::indicator, QTreeView::indicator {{
+    width: 14px; height: 14px; border: 1px solid #6e6e6e; border-radius: 2px; background: #ffffff; }}
+QCheckBox::indicator:hover, QGroupBox::indicator:hover {{ border-color: {ACCENT}; }}
+QCheckBox::indicator:checked, QGroupBox::indicator:checked, QTableView::indicator:checked, QListView::indicator:checked, QTreeView::indicator:checked {{
+    background: {ACCENT}; border-color: {ACCENT}; image: url("{CHECK}"); }}
+QCheckBox::indicator:indeterminate, QTreeView::indicator:indeterminate {{ background: {ACCENT_SOFT}; border-color: {ACCENT}; }}
+QCheckBox::indicator:disabled, QGroupBox::indicator:disabled {{ border-color: #c0c0c0; background: #f1f1f1; }}
+QCheckBox::indicator:checked:disabled, QGroupBox::indicator:checked:disabled {{ background: #b9a9c4; border-color: #b9a9c4; }}
 QGroupBox {{ font-weight: bold; color: {ACCENT_DARK}; border: 1px solid #dddddd; border-radius: 6px; margin-top: 12px; background: #ffffff; }}
 QGroupBox::title {{ subcontrol-origin: margin; left: 10px; padding: 0 4px; background: #ffffff; }}
-QGroupBox::indicator {{ width: 13px; height: 13px; }}
 QListWidget#steps {{ background: #ffffff; border: none; font-size: 14px; }}
 QListWidget#steps::item {{ padding: 10px 8px; border-bottom: 1px solid #eeeeee; color: #222222; }}
 QListWidget#steps::item:selected {{ background: {ACCENT}; color: #ffffff; border-radius: 4px; }}
@@ -204,9 +212,46 @@ class _ComboFit(QObject):
         return max((fm.horizontalAdvance(combo.itemText(i)) for i in range(min(combo.count(), 2000))), default=0)
 
 
+_NATIVE_DIALOGS = False
+
+
+def native_file_dialogs() -> None:
+    """Every path a file dialog returns is written with the separators of the system (on Windows '\\').  Qt's
+    dialogs return 'Z:/a/b.easy', the rest of JUICE (os.path) writes 'Z:\\a\\b': the same folder then stood in
+    two spellings in one window.  Done once, for all windows, by wrapping the four static functions."""
+    global _NATIVE_DIALOGS
+    if _NATIVE_DIALOGS:
+        return
+    _NATIVE_DIALOGS = True
+    from PyQt6.QtWidgets import QFileDialog
+
+    def nat(v):
+        if isinstance(v, str):
+            return os.path.normpath(v) if v else v
+        if isinstance(v, (list, tuple)):
+            return type(v)(os.path.normpath(x) if isinstance(x, str) and x else x for x in v)
+        return v
+
+    def wrap_pair(fn):                      # getOpenFileName, getOpenFileNames, getSaveFileName: (path(s), filter)
+        def f(*a, **k):
+            r = fn(*a, **k)
+            return (nat(r[0]),) + tuple(r[1:]) if isinstance(r, tuple) and r else r
+        return staticmethod(f)
+
+    def wrap_one(fn):                       # getExistingDirectory: path
+        def f(*a, **k):
+            return nat(fn(*a, **k))
+        return staticmethod(f)
+
+    for name in ("getOpenFileName", "getOpenFileNames", "getSaveFileName"):
+        setattr(QFileDialog, name, wrap_pair(getattr(QFileDialog, name)))
+    QFileDialog.getExistingDirectory = wrap_one(QFileDialog.getExistingDirectory)
+
+
 def apply_theme(app) -> None:
     """Fusion style + white palette + QSS + font + icon on a QApplication."""
     app.setStyle("Fusion")
+    native_file_dialogs()
     global _FIT
     if _FIT is None:                       # module-owned, no Qt parent: a filter parented to the app crashes at exit
         _FIT = _ComboFit(); app.installEventFilter(_FIT)

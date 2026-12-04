@@ -37,6 +37,13 @@ def pytest_collection_modifyitems(items):
 
 
 @pytest.fixture(autouse=True)
+def _no_update_check(monkeypatch):
+    """The start window asks the repository site for a newer release: not from a test (tests/unit/test_update_check.py
+    tests the check with a repository of its own making)."""
+    monkeypatch.setenv("JUICE_UPDATE_CHECK", "off")
+
+
+@pytest.fixture(autouse=True)
 def _repo_cwd(monkeypatch):
     """Several tools resolve paths relative to the repository; run every test from there."""
     monkeypatch.chdir(REPO)

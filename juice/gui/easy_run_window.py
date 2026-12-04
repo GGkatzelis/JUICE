@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 
 from PyQt6.QtCore import QProcess, QProcessEnvironment, QSettings, Qt
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
@@ -24,6 +25,20 @@ FILE_FILTER = "EASY or elog file (*.easy *.elog);;All files (*)"
 def _info(text: str) -> QLabel:
     lab = QLabel(text); lab.setWordWrap(True); lab.setStyleSheet("color: #666;")
     return lab
+
+
+DEFAULT_SOLVER = "twostep"
+# what a run writes: (key, label).  key = kind of file, '+rates' when the rate tables .kv / .pd are written too
+OUTPUT_CHOICES = (
+    ("text", "Results only, text  (.cs)"),
+    ("h5", "Results only, compact  (.cs.h5)"),
+    ("text+rates", "Results and rate tables, text  (.cs, .kv, .pd)"),
+    ("h5+rates", "Results and rate tables, compact  (one .cs.h5 that holds cs, kv and pd)"),
+    ("both", "Results only, text and compact  (.cs and .cs.h5)"),
+    ("both+rates", "Everything: text and compact, results and rate tables"),
+)
+DEFAULT_OUTPUT = "h5+rates"
+LOG_SUFFIX = "_juice.log"        # <run folder>/<name>_juice.log: the lines of the log window, each with its time
 
 
 class EasyRunWindow(QWidget):
@@ -68,27 +83,43 @@ class EasyRunWindow(QWidget):
         self.solver = QComboBox()
         for name, p in sp.solver_profiles(self.toml).items():
             self.solver.addItem(str(p.get("label", name)), name)
-        i = self.solver.findData(sp.default_profile(self.toml)); self.solver.setCurrentIndex(max(0, i))
-        row.addWidget(self.solver)
-        self.kvpd = QCheckBox("Also write the reaction rates (needed for Process Analysis, Reactivity and Pathways in the viewer)")
-        self.kvpd.setChecked(True); row.addWidget(self.kvpd); row.addStretch()
+        # a script that comes here is usually large (GECKO-A): TWOSTEP is the profile that runs it in minutes
+        i = self.solver.findData(DEFAULT_SOLVER)
+        if i < 0:
+            i = self.solver.findData(sp.default_profile(self.toml))
+        self.solver.setCurrentIndex(max(0, i))
+        row.addWidget(self.solver); row.addStretch()
         g.addLayout(row, r, 1, 1, 2); r += 1
         g.addWidget(QLabel("Result files"), r, 0)
         row = QHBoxLayout()
         self.output = QComboBox()
-        self.output.addItem("Text files (.cs, .kv, .pd)", "text")
-        self.output.addItem("One compact file (.cs.h5)", "h5")
-        self.output.addItem("Both", "both")
-        self.output.setToolTip("The compact file holds the same three tables as one HDF5 file with one block per column: "
-                               "a large run is written and read much faster and takes a fraction of the space "
-                               "(numbers with 7 digits). The viewer opens either. FACSIMILE comparisons and other "
-                               "programs that read .cs need the text files.")
-        row.addWidget(self.output)
-        self.koh = QCheckBox("OH reactivity as a column of the results (KOH)")
-        self.koh.setToolTip("Sum over the reactions of OH of rate constant × the other reactants, at every output time, "
-                            "from the same rate constants as the rate files. Needs no .kv / .pd.")
-        row.addWidget(self.koh); row.addStretch()
+        for key, label in OUTPUT_CHOICES:
+            self.output.addItem(label, key)
+        self.output.setCurrentIndex(self.output.findData(DEFAULT_OUTPUT))
+        self.output.setToolTip("Results = the concentrations and settings (.cs). Rate tables = rate constant and turnover "
+                               "of every reaction (.kv) and production and destruction of every species (.pd).\n"
+                               "The compact file <name>.cs.h5 is ONE file that holds the tables cs, kv and pd (HDF5, one "
+                               "block per column, numbers with 7 digits): a large run is written and read much faster "
+                               "and takes a fraction of the space. The viewer opens either kind.\n"
+                               "The comparison with FACSIMILE and programs outside JUICE need the text files.")
+        row.addWidget(self.output); row.addStretch()
         g.addLayout(row, r, 1, 1, 2); r += 1
+        g.addWidget(QLabel("Also write"), r, 0, Qt.AlignmentFlag.AlignTop)
+        col = QVBoxLayout(); col.setSpacing(2)
+        self.npz = QCheckBox("the reaction rates in a npz file (needed for Process Analysis, Reactivity and Pathways in the viewer)")
+        self.npz.setToolTip("<name>_kinetics.npz (rate constant and turnover of every reaction at every output time) and "
+                            "<name>_reactions.csv (the list of the reactions). The viewer reads only these two for "
+                            "Process Analysis, Reactivity and Pathways; it does not read the .kv and .pd tables for them.")
+        self.npz.setChecked(True); col.addWidget(self.npz)
+        self.koh = QCheckBox("the OH reactivity as a column of the results (KOH)")
+        self.koh.setToolTip("Sum over the reactions of OH of rate constant × the other reactants, at every output time, "
+                            "from the same rate constants as the rate files. Needs neither the rate tables nor the npz file.")
+        self.koh.setChecked(True); col.addWidget(self.koh)
+        self.logbox = QCheckBox("the log of this window as a text file (<name>_juice.log in the run folder)")
+        self.logbox.setToolTip("Every line of the log below, with the time at which it came, written while the run goes on: "
+                               "the file can be read during the run. A new run of the same file replaces it.")
+        self.logbox.setChecked(True); col.addWidget(self.logbox)
+        g.addLayout(col, r, 1, 1, 2); r += 1
         g.setColumnStretch(1, 1)
         v.addLayout(g)
         self.found = _info(""); v.addWidget(self.found)
@@ -109,12 +140,13 @@ class EasyRunWindow(QWidget):
         self.notice = QLabel(""); self.notice.setWordWrap(True); self.notice.setStyleSheet("color: #b00020;")
         self.notice.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse); self.notice.hide()
         self._case_pairs = 0; self._pmt = []
+        self._log_fh = None; self._log_file = ""; self._t_start = 0.0
         v.addWidget(self.notice)
         self.log = QPlainTextEdit(); self.log.setReadOnly(True); self.log.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         v.addWidget(self.log, stretch=1)
         for d in self.settings.value("facsimile/include_dirs", [], type=list) or []:   # the folders of the import dialog
             if d and os.path.isdir(d):
-                self.dirs.addItem(d)
+                self.dirs.addItem(os.path.normpath(d))
         if path:
             self.file.setText(path); self._file_changed(path)
 
@@ -130,15 +162,16 @@ class EasyRunWindow(QWidget):
     def _pick_enz(self):
         p, _ = QFileDialog.getOpenFileName(self, "ENZ file", os.path.dirname(self.file.text()) or self._start_dir(), "ENZ (*.enz);;All files (*)")
         if p:
-            self.enz.setText(p)
+            self.enz.setText(os.path.normpath(p))
 
     def _pick_out(self):
         p = QFileDialog.getExistingDirectory(self, "Run folder", self.out.text() or sp.project_root(sp.load_paths(self.toml)))
         if p:
-            self.out.setText(p)
+            self.out.setText(os.path.normpath(p))
 
     def _add_dir(self):
         p = QFileDialog.getExistingDirectory(self, "Folder with include files", os.path.dirname(self.file.text()) or self._start_dir())
+        p = os.path.normpath(p) if p else p
         if p and p not in self.include_dirs():
             self.dirs.addItem(p); self._save_dirs()
 
@@ -155,6 +188,10 @@ class EasyRunWindow(QWidget):
 
     def _file_changed(self, p: str):
         p = (p or "").strip().strip('"')
+        if p:                                           # one spelling of a path in the whole window: the system's
+            p = os.path.normpath(p)
+            if self.file.text() != p:
+                self.file.setText(p)
         if not p or not os.path.isfile(p):
             self.found.setText("" if not p else f"✖ {p} is not a file"); return
         self.settings.setValue("facsimile/last_dir", os.path.dirname(p))
@@ -205,17 +242,80 @@ class EasyRunWindow(QWidget):
                 s = cjf.compare(stem, COMPARE_TOL, no_stop=True, floor=COMPARE_FLOOR, juice_dir_override=work,
                                 fac_dir_override=os.path.dirname(ref), fac_stem=os.path.splitext(os.path.basename(ref))[0])
         except Exception as e:
-            self.log.appendPlainText(f"Comparison failed: {e}"); self.status.setText("✖ comparison failed: see the log"); return
+            self._say(f"Comparison failed: {e}"); self.status.setText("✖ comparison failed: see the log"); return
         with open(report, "w", encoding="utf-8") as fh:
             fh.write(buf.getvalue())
-        self.log.appendPlainText(f"JUICE vs FACSIMILE ({os.path.basename(ref)}), ±{COMPARE_TOL * 100:g} % "
+        self._say(f"JUICE vs FACSIMILE ({os.path.basename(ref)}), ±{COMPARE_TOL * 100:g} % "
                                  f"(concentrations measured against at least {COMPARE_FLOOR:g} molec/cm³):")
         for label, g in (s.get("groups") or {}).items():
             worst = ", ".join(f"{n} {r * 100:.2g} %" for r, n in g["worst"][:3])
-            self.log.appendPlainText(f"  {label}: {g['n'] - g['n_exceed']}/{g['n']} within  ·  worst {worst}")
-        self.log.appendPlainText(("✔ the two runs agree" if s.get("ok") else "✖ differences above the tolerance")
+            self._say(f"  {label}: {g['n'] - g['n_exceed']}/{g['n']} within  ·  worst {worst}")
+        self._say(("✔ the two runs agree" if s.get("ok") else "✖ differences above the tolerance")
                                  + f"  (full report: {os.path.basename(report)})")
         self.status.setText("agrees with FACSIMILE" if s.get("ok") else "differences from FACSIMILE: see the log")
+
+    # ── the log as a file ──
+    def log_path(self) -> str:
+        """<run folder>/<name>_juice.log, or '' while file or run folder are not chosen."""
+        stem = os.path.splitext(os.path.basename(self.file.text().strip().strip('"')))[0]
+        out = self.out.text().strip()
+        return os.path.join(os.path.normpath(out), stem + LOG_SUFFIX) if stem and out else ""
+
+    def _log_open(self, args: list):
+        """Start the log file of a run (box ticked).  Not in a folder with a FACSIMILE run of the same name: the
+        preparation refuses that folder, and nothing of JUICE is written there."""
+        self._log_close(); self._log_file = ""
+        path = self.log_path()
+        if not (self.logbox.isChecked() and path):
+            return
+        folder = os.path.dirname(path)
+        if ed.facsimile_files(folder, os.path.basename(path)[:-len(LOG_SUFFIX)]):
+            return
+        try:
+            os.makedirs(folder, exist_ok=True)
+            self._log_fh = open(path, "w", encoding="utf-8", buffering=1)      # line by line: readable during the run
+        except OSError as e:
+            self.log.appendPlainText(f"[window] the log file could not be opened ({e}): the log is in this window only")
+            return
+        self._log_file = path
+        try:
+            from juice import version
+            what = version.describe(short=True)
+        except Exception:
+            what = ""
+        self._log_fh.write(f"JUICE {what}: run an EASY or elog file as it is\n"
+                           f"started {time.strftime('%Y-%m-%d %H:%M:%S')}; the time in front of a line is the time at which "
+                           "it reached the window\n"
+                           "command: python -u -m juice.core.easy_direct " + " ".join(f'"{a}"' if " " in a else a for a in args) + "\n\n")
+        self._say(f"[window] this log is also written to {path}")
+
+    def _log_write(self, line: str):
+        if not self._log_file:
+            return
+        text = time.strftime("%H:%M:%S") + "  " + line + "\n"
+        try:
+            if self._log_fh is not None:
+                self._log_fh.write(text)
+            else:                                           # after the run: lines of the comparison
+                with open(self._log_file, "a", encoding="utf-8") as fh:
+                    fh.write(text)
+        except OSError as e:
+            gone, self._log_file = self._log_file, ""
+            self._log_close()
+            self.log.appendPlainText(f"[window] the log file {gone} can no longer be written ({e}): the log goes on in this window only")
+
+    def _log_close(self):
+        if self._log_fh is not None:
+            try:
+                self._log_fh.close()
+            except OSError:
+                pass
+            self._log_fh = None
+
+    def _say(self, line: str):
+        """One line into the log window and, with the box ticked, into the log file."""
+        self.log.appendPlainText(line)
+        self._log_write(line)
 
     # ── the run ──
     def command(self) -> list:
@@ -227,10 +327,8 @@ class EasyRunWindow(QWidget):
         if self.dirs.isEnabled():
             for d in self.include_dirs():
                 args += ["--include", d]
-        if not self.kvpd.isChecked():
-            args.append("--no-kvpd")
-        if self.output.currentData() != "text":
-            args += ["--output", self.output.currentData()]
+        fmt, _, rates = str(self.output.currentData()).partition("+")
+        args += ["--output", fmt, "--tables" if rates else "--no-tables", "--npz" if self.npz.isChecked() else "--no-npz"]
         if self.koh.isChecked():
             args.append("--koh")
         return args
@@ -245,6 +343,9 @@ class EasyRunWindow(QWidget):
         self._case_pairs = 0; self._pmt = []; self._show_notice()
         self.results_btn.setEnabled(False); self.cmp_btn.setEnabled(False); self.go.setEnabled(False); self.stop_btn.setEnabled(True)
         self.status.setText("preparing and running …")
+        args = self.command()
+        self._t_start = time.time()
+        self._log_open(args)
         self._proc = QProcess(self)
         env = QProcessEnvironment.systemEnvironment()
         env.insert("PYTHONIOENCODING", "utf-8"); env.insert("PYTHONUTF8", "1")
@@ -253,7 +354,7 @@ class EasyRunWindow(QWidget):
         self._proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         self._proc.readyReadStandardOutput.connect(self._on_output)
         self._proc.finished.connect(self._on_finished)
-        self._proc.start(sys.executable, ["-u", "-m", "juice.core.easy_direct"] + self.command())
+        self._proc.start(sys.executable, ["-u", "-m", "juice.core.easy_direct"] + args)
 
     def stop(self):
         if self._proc is not None and self._proc.state() != QProcess.ProcessState.NotRunning:
@@ -270,9 +371,9 @@ class EasyRunWindow(QWidget):
                 self._case_pairs += 1; self._show_notice()
                 if self._case_pairs > 10:                   # a GECKO-A script written with its own codes: thousands
                     if self._case_pairs == 11:
-                        self.log.appendPlainText("[scenario_prep] WARNING: … more names of this kind: their number is above the log")
+                        self._say("[scenario_prep] WARNING: … more names of this kind: their number is above the log")
                     continue
-            self.log.appendPlainText(line)
+            self._say(line)
             if line.startswith("[easy_direct] ") and ":" in line and not line.startswith("[easy_direct] solver exit"):
                 self.status.setText(line[len("[easy_direct] "):][:160])
 
@@ -291,12 +392,23 @@ class EasyRunWindow(QWidget):
         if code == 0 and os.path.isfile(cs):
             self.cs_path = cs
             self.results_btn.setEnabled(True)
-            self.cmp_btn.setEnabled(bool(self.reference_cs()))
+            text_cs = not cs.lower().endswith(".h5")       # the comparison reads the text files
+            self.cmp_btn.setEnabled(bool(self.reference_cs()) and text_cs)
+            if self.reference_cs() and not text_cs:
+                self._say("'Compare with FACSIMILE' needs the text files: choose a kind of result files "
+                          "with 'text' and run again.")
             self.status.setText(f"done: {cs}")
         elif code == 2:
             self.status.setText("✖ not prepared: see the line 'NOT PREPARED' in the log")
         else:
             self.status.setText(f"✖ the run ended with exit code {code}: see the log")
+        if self._log_file:                                  # the file also says how the run ended, and after what time
+            m, s = divmod(int(round(time.time() - self._t_start)), 60)
+            notes = [] if self.notice.isHidden() else self.notice.text().splitlines()
+            for line in notes:                              # the red text above the log
+                self._log_write("[window] " + line)
+            self._log_write(f"[window] {self.status.text()}  ({m} min {s:02d} s after the start)")
+        self._log_close()
 
     def open_results(self):
         if self.cs_path:
@@ -305,6 +417,7 @@ class EasyRunWindow(QWidget):
 
     def closeEvent(self, e):
         self.stop()
+        self._log_close()
         super().closeEvent(e)
 
 

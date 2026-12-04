@@ -31,6 +31,35 @@ again if the entry says the dependencies changed).
   window, `--koh`): column `KOH` in 1/s, the same numbers as `kOH` of the `.pd`, without the rate files. The
   Overview shows it when there is no `.pd`. The OH radical may be named `GHO` (GECKO-A names) or by
   `koh_species`; the `kOH` of the `.pd` follows the same rule (it was missing for such scripts).
+- **What a run writes, chosen in parts** (window of "Run an EASY or elog file as it is"; `--output`,
+  `--no-tables`, `--no-npz` of `easy_direct`; run options `output_format`, `rate_tables`, `rate_npz`): the
+  results only or the results and the rate tables `.kv` / `.pd`, as text, as the compact file, or both; and,
+  apart from that, the rate files of the viewer (`_kinetics.npz`, `_reactions.csv`) as a box of its own, *the
+  reaction rates in a npz file*. Before, one box switched the tables and the npz file together, so Process
+  Analysis could not be had without a `.kv` of gigabytes for a large mechanism. The choices are written into
+  the scenario file. That window now proposes TWOSTEP, the compact file with the rate tables, the npz file and
+  the column `KOH`. In the other windows nothing changes (`export_kv_pd` switches both, as before).
+- **The log of that window as a text file** (box *the log of this window as a text file*, ticked):
+  `<name>_juice.log` in the run folder holds every line of the log window, each with the time at which it
+  came, the command of the run in its head and how the run ended in its last line. It is written line by line,
+  so it can be read while the run goes on. Not written into a folder that holds a FACSIMILE run of the same
+  name (that folder is refused anyway).
+- Check boxes have a visible box in every window, empty or ticked (the theme drew only the tick, and nothing
+  for a box that was not ticked).
+- A path is written in one way in every window, with the separators of the system: the file dialogs of Qt
+  returned `Z:/a/b.easy` next to `Z:\a\b` from the rest of JUICE.
+- **Is there a newer JUICE?** The start window asks the repository site (not the local copy) once a day, in
+  the background, and says what came out in one line: the check worked and this is the newest release, an
+  update is available (with how to get it and a link to the changelog), or the check did not work (and why).
+  *check now* asks at once. Advice only: JUICE never updates itself. The release is read from
+  `juice/version.py` of the branch `main`, not from the highest tag (the repository has a tag `v4.0` that is
+  no release). A working copy on another branch is told whether it has the newest state of that branch.
+  Switch: `[updates] check` in `settings.toml`; `python -m juice.core.update_check` from a terminal
+  (`juice/core/update_check.py`; F. Rohrer).
+- The version and its date stand in brackets right of the name JUICE in the windows shown while a JUICE window
+  opens ("Opening the experiment window …", and the one of the results viewer), and next to the version in the
+  start window. For a checkout that is ahead of the release the viewer's window also names the branch, the
+  commit and its date (`juice.version.describe()`).
 - "Run an EASY or elog file as it is" runs in the folder of the file by default, as EASY does; names that
   differ only in upper and lower case are kept apart as in EASY (a lower-case letter x reads `_X` in JUICE's
   own files and in the output; the script is not changed); `p`, `m`, `t` written in lower case are named in

@@ -98,6 +98,15 @@ class LoadingWindow(QWidget):
             _open.remove(self)
         super().closeEvent(ev)
 
+    @staticmethod
+    def version_text() -> str:
+        """'(version 1.0.1 of 2026-12-01)', or '' when the version file cannot be read."""
+        try:
+            from juice.version import __version__ as v, __date__ as d
+            return f"(version {v} of {d})"
+        except Exception:
+            return ""
+
     def paintEvent(self, _):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -115,7 +124,11 @@ class LoadingWindow(QWidget):
         x = 26 + LOGO + 22
         f = QFont("Segoe UI", 15); f.setBold(True); p.setFont(f); p.setPen(WHITE)
         p.drawText(QRectF(x, 30, W - x - 20, 28), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "JUICE")
+        name_w = p.fontMetrics().horizontalAdvance("JUICE")
         p.setFont(QFont("Segoe UI", 10)); p.setPen(DIM)
+        if self.version_text():                                    # which JUICE: right of the name, in brackets
+            p.drawText(QRectF(x + name_w + 10, 33, W - x - name_w - 30, 28),
+                       Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self.version_text())
         p.drawText(QRectF(x, 60, W - x - 20, 22), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, f"Opening {self.what} …")
 
         track = QRectF(26, H - 30, W - 52, 5)                      # a bar that keeps moving: no known end

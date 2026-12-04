@@ -14,10 +14,10 @@ from __future__ import annotations
 import math
 import os
 
-from PyQt6.QtCore import QPointF, QRectF, Qt
-from PyQt6.QtGui import (QBrush, QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap,
+from PyQt6.QtCore import QPointF, QRectF, Qt, QUrl, pyqtSignal
+from PyQt6.QtGui import (QBrush, QColor, QDesktopServices, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap,
                          QPolygonF, QRadialGradient)
-from PyQt6.QtWidgets import QPushButton, QWidget
+from PyQt6.QtWidgets import QLabel, QPushButton, QWidget
 
 # the colours of the logo
 NAVY, NAVY_DEEP, NAVY_LIGHT = QColor("#17486f"), QColor("#0b2236"), QColor("#2a6da0")
@@ -150,6 +150,8 @@ _RINGS = [(92, 96, 34, 30), (151, 130, 34, 30), (770, 84, 30, 0), (806, 520, 36,
 class Hub(QWidget):
     """The start window.  `toml` is handed on to every window opened from here."""
 
+    update_checked = pyqtSignal(dict)                  # the answer of core/update_check, from its thread
+
     def __init__(self, toml: str = ""):
         super().__init__()
         from juice.gui import juice_theme as theme
@@ -165,6 +167,17 @@ class Hub(QWidget):
             b.move(int(x - b.width() / 2), int(y - b.height() / 2))
             b.clicked.connect(lambda _checked=False, world=w: self.open_world(world["key"]))
             self.satellites.append(b)
+        # is there a newer JUICE?  One line at the bottom: the check worked and this is the newest release, an
+        # update is available, or the check did not work.  Asked in the background, at most once a day; advice only.
+        self.update_result = None
+        self.update_line = QLabel("", self)
+        self.update_line.setGeometry(40, WIN_H - 40, WIN_W - 80, 36)
+        self.update_line.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
+        self.update_line.setWordWrap(True); self.update_line.setTextFormat(Qt.TextFormat.RichText)
+        self.update_line.setStyleSheet("background: transparent; font-size: 9pt;")
+        self.update_line.linkActivated.connect(self._update_link)
+        self.update_checked.connect(self._show_update)
+        self.check_for_update()
 
     def titles(self):
         return [b.title() for b in self.satellites]
@@ -227,10 +240,56 @@ class Hub(QWidget):
     @staticmethod
     def _footer() -> str:
         try:
-            from juice.version import __version__ as v
+            from juice.version import __version__ as v, __date__ as d
         except Exception:
-            v = ""
-        return (f"version {v}   ·   " if v else "") + "this window stays open: every choice starts in a window of its own"
+            v = d = ""
+        return (f"version {v} of {d}   ·   " if v else "") + "this window stays open: every choice starts in a window of its own"
+
+    # ── is there a newer JUICE? ──
+    def check_for_update(self, force: bool = False):
+        """Ask core/update_check in a thread of its own (the network may take seconds); the answer comes back
+        through the signal update_checked.  `force`: ask now, whatever the settings and the last answer say."""
+        import threading
+        from juice.core import update_check as uc
+        if not force and not uc.settings(self.toml)["check"]:
+            self._show_update(uc.check_cached(self.toml))          # 'off': no thread, no network
+            return
+        self._set_update_text("checking for a new version …", DIM)
+
+        def work():
+            try:
+                res = uc.check_cached(self.toml, force=force)
+            except Exception as e:                                  # never let the check disturb the window
+                res = {"state": "failed", "reason": f"{type(e).__name__}: {e}", "installed": uc.installed(),
+                       "repository": uc.REPOSITORY, "when": ""}
+            try:
+                self.update_checked.emit(res)
+            except RuntimeError:                                    # the window was closed meanwhile
+                pass
+        threading.Thread(target=work, daemon=True).start()
+
+    def _set_update_text(self, text: str, colour: QColor, links: str = ""):
+        link = "color: #8fc1e6;"
+        html = f"<span style='color:{colour.name()};'>{text}</span>" + (f" &nbsp; {links}" if links else "")
+        self.update_line.setText(html.replace("<a ", f"<a style='{link}' "))
+
+    def _show_update(self, res: dict):
+        from juice.core import update_check as uc
+        self.update_result = res
+        text, level = uc.message(res)
+        again = "<a href='check'>check now</a>"
+        news = "<a href='changelog'>what is new</a>"
+        if level == "update":
+            self._set_update_text("<b>" + text + "</b>", ORANGE, news + " &nbsp; " + again)
+        else:
+            self._set_update_text(text, DIM, again)
+
+    def _update_link(self, target: str):
+        if target == "check":
+            self.check_for_update(force=True)
+        elif target == "changelog":
+            repo = (self.update_result or {}).get("repository") or "https://github.com/GGkatzelis/JUICE"
+            QDesktopServices.openUrl(QUrl(repo + "/blob/main/CHANGELOG.md"))
 
     # ── actions ──
     def open_world(self, key: str):
