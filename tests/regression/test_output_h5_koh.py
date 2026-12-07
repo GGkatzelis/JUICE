@@ -43,7 +43,9 @@ def test_a_run_with_the_compact_file_only_is_read_under_the_name_of_its_text_fil
     stem = js[:-5]
     assert "text .cs not written" in log
     assert not any(os.path.isfile(f"{stem}.{e}") for e in ("cs", "kv", "pd")) and os.path.isfile(stem + ".cs.h5")
-    assert os.path.isfile(stem + "_kinetics.npz") and os.path.isfile(stem + "_reactions.csv")   # what the viewer reads
+    # the viewer reads the rates from the compact file: no npz file, no list of the reactions next to it
+    assert not os.path.isfile(stem + "_kinetics.npz") and not os.path.isfile(stem + "_reactions.csv")
+    assert "the viewer reads the rates from the table kv of exact_small.cs.h5" in log and "h5 reactions:" in log
     assert all(h5.available(f"{stem}.{e}") for e in ("cs", "kv", "pd"))
     assert h5.text_path(stem + ".cs.h5") == stem + ".cs"
     assert {"A", "B", "M"} <= set(df.columns) and len(df) > 10
@@ -53,7 +55,61 @@ def test_a_run_with_the_compact_file_only_is_read_under_the_name_of_its_text_fil
     pdf = cfr.load_column_file(stem + ".pd")
     assert "D_A" in pdf.columns
     from juice.core.run_rates import RunRates
-    assert RunRates.load(stem + ".cs").turnovers.shape[0] == len(df)     # the rate files are not taken for stale
+    r = RunRates.load(stem + ".cs")
+    assert r.source == stem + ".cs.h5" and r.turnovers.shape == (len(df), 8)
+    r.close()
+
+
+def test_the_rates_of_the_compact_file_are_those_of_the_npz_file(tmp_path):
+    """The viewer reads the rates from the table kv of the compact file, one reaction at a time, and from the npz
+    file only when there is no such table.  Both hold the same numbers (float32) of the same calculation."""
+    from juice.core import run_rates as rr
+    js = prepare(tmp_path, "fast", {"output_format": "h5", "rate_npz": True}, rates=True)
+    df = run(js)
+    stem = js[:-5]
+    a = rr.RunRates.load(stem + ".cs.h5")                                 # any name of the run finds it
+    assert a.source == stem + ".cs.h5" and rr.run_base(stem + ".cs.h5") == rr.run_base(js) == stem
+    with np.load(stem + "_kinetics.npz") as z:
+        t, v, k = z["time_s"], z["turnovers"], z["k_values"]
+    assert np.array_equal(a.time_s, t) and a.turnovers.shape == v.shape == (len(df), 8) and len(a.k_values) == len(df)
+    for i in range(8):
+        assert np.array_equal(a.turnovers[:, i], v[:, i]) and np.array_equal(a.k_values[:, i], k[:, i])
+        assert np.array_equal(a.turnover(i), v[:, i].astype(np.float64))
+    assert np.array_equal(a.k_values[:, -1], k[:, 7]) and np.array_equal(np.asarray(a.turnovers), v)
+    assert np.array_equal(a.turnovers[3:5], v[3:5])
+    with h5.H5Run(stem + ".cs.h5") as r:
+        text = r.reactions_csv()
+    assert text.splitlines()[1] == "index,label,reactants,products,rate_expression" and len(text.splitlines()) == 10
+    # the same reactions, the same labels and the same budget as from the npz file
+    b = rr.RunRates(t, v, k, rr._reactions_of(__import__("pandas").read_csv(stem + "_reactions.csv", comment="#", dtype=str,
+                                                                           keep_default_na=False)), "npz")
+    assert [x.label for x in a.reactions] == [x.label for x in b.reactions]
+    assert all(np.array_equal(a.net_rate(s), b.net_rate(s)) for s in "ABCDEFG")
+    a.close()
+    # a compact file of a JUICE before 1.0.3 has the table kv but not the list of the reactions: the list next to it
+    # is taken; without it the npz file is read, and without that the message says what is missing
+    import netCDF4
+    old = str(tmp_path / "old.cs.h5")
+    with netCDF4.Dataset(stem + ".cs.h5") as src, netCDF4.Dataset(old, "w") as dst:
+        dst.setncatts({k_: src.getncattr(k_) for k_ in src.ncattrs()})
+        dst.createDimension("time", len(src.dimensions["time"]))
+        dst.createVariable("time", "f8", ("time",))[:] = src.variables["time"][:]
+        g, s = dst.createGroup("kv"), src.groups["kv"]
+        g.createDimension("col", len(s.dimensions["col"]))
+        g.createVariable("data", "f4", ("col", "time"))[:] = s.variables["data"][:]
+        g.createVariable("name", str, ("col",))[:] = s.variables["name"][:]
+    with pytest.raises(rr.RatesMissing, match="holds the rate table kv but not the list of the reactions"):
+        rr.RunRates.load(old)
+    os.replace(stem + "_reactions.csv", str(tmp_path / "old_reactions.csv"))
+    c = rr.RunRates.load(old)
+    assert c.source == old and np.array_equal(c.turnovers[:, 2], v[:, 2])
+    c.close()
+    # a compact file older than the text results next to it holds the rates of an earlier run
+    open(str(tmp_path / "old.cs"), "w").write("# Calculated by JUICE\n")
+    late = os.path.getmtime(old) + 600
+    os.utime(str(tmp_path / "old.cs"), (late, late))
+    with pytest.raises(rr.RatesMissing, match="older than old.cs: its rate table is that of an earlier run"):
+        rr.RunRates.load(old)
 
 
 def test_the_reactivity_column_equals_the_loss_of_the_pd_file_and_needs_no_rate_files(tmp_path):
@@ -69,7 +125,8 @@ def test_the_reactivity_column_equals_the_loss_of_the_pd_file_and_needs_no_rate_
     assert np.allclose(df["KOH"].values[ok], pdf["D_A"].values[ok] / a[ok], rtol=1e-5)
     js2 = prepare(tmp_path / "no_rates", "fast", opt, rates=False)
     df2, log2 = run(js2, with_log=True)
-    assert "rate constants of the reactions of OH" in log2 and not os.path.isfile(js2[:-5] + ".kv")
+    assert "rate constants of the 121 output rows were taken during the run" in log2      # only those of A's reactions
+    assert not os.path.isfile(js2[:-5] + ".kv")
     assert np.allclose(df2["KOH"].values, df["KOH"].values, rtol=1e-12)
 
 
@@ -87,7 +144,7 @@ def test_the_rate_tables_and_the_rate_files_of_the_viewer_are_chosen_apart(tmp_p
     stem = js[:-5]
     assert h5.available(stem + ".kv") and h5.available(stem + ".pd")
     assert not os.path.isfile(stem + "_kinetics.npz") and not os.path.isfile(stem + "_reactions.csv")
-    assert "option rate_npz is off" in log
+    assert "the viewer reads the rates from the table kv" in log
     js = prepare(tmp_path / "npz", "fast", {"rate_tables": False, "rate_npz": True}, rates=True)
     df, log = run(js, with_log=True)
     stem = js[:-5]

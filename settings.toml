@@ -54,7 +54,10 @@ newton_maxiter = "10"
 #   run_benchmark uses that, because its FACSIMILE references were made that way.
 live_settings = "true"
 # ode_threads: cores for the reaction kernels of mechanisms with at least ode_threads_min_reactions reactions
-#   (results are bit-identical to one core; smaller mechanisms gain nothing)
+#   (results are bit-identical to one core; smaller mechanisms gain nothing).  This is the number for a user who
+#   chose none: the box "Cores" of the start window and of the run windows (one choice per user, kept in
+#   ~/.juice/settings.json; python -m juice.core.cores) comes before it, and ode_threads of a scenario file or
+#   --threads of the command line before that.  Never more than the computer has.
 ode_threads = "4"
 ode_threads_min_reactions = "20000"
 

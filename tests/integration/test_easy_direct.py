@@ -197,3 +197,13 @@ def test_the_choice_of_the_output_is_written_into_the_scenario(tmp_path):
     with open(str(tmp_path / "c" / "mine.json"), encoding="utf-8") as fh:
         cfg = json.load(fh)
     assert cfg["export_kv_pd"] is False and "rate_tables" not in cfg
+    # the npz file asked for by name is written into the scenario, also next to rate tables in a compact file
+    # (where the runner leaves it out when nothing is said); tables without the npz file, and the reverse
+    for name, args, want in (("d", ["--output", "h5", "--npz"], (True, True)), ("e", ["--no-tables"], (False, True)),
+                             ("f", ["--no-kvpd", "--tables"], (True, False)), ("g", ["--output", "h5"], None)):
+        start = _own_script(str(tmp_path / name))
+        assert ed.main([start, "--toml", exact_small.TOML] + args) == 0
+        with open(str(tmp_path / name / "mine.json"), encoding="utf-8") as fh:
+            cfg = json.load(fh)
+        assert cfg["export_kv_pd"] is True
+        assert ((cfg.get("rate_tables"), cfg.get("rate_npz")) == want) if want else ("rate_npz" not in cfg), name

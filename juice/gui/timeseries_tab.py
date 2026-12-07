@@ -28,7 +28,7 @@ from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib.figure import Figure
 
 from juice.gui import experiment_plots as ep
-from juice.gui.overview_tab import InteractivePanel, PanelGroup, ACCENT
+from juice.gui.overview_tab import InteractivePanel, PanelGroup, ACCENT, grid_time_label
 
 PALETTE = ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c564b", "#e377c2", "#7f7f7f", "#bcbd22", "#17becf",
            "#aec7e8", "#ffbb78", "#98df8a", "#ff9896", "#c5b0d5", "#c49c94", "#f7b6d2", "#c7c7c7", "#dbdb8d", "#9edae5"]
@@ -187,6 +187,7 @@ class TimeseriesTab(QWidget):
         self.n = 2
         self.specs: List[dict] = [self._blank() for _ in range(6)]
         self.group = PanelGroup()
+        self.group.xlabel = grid_time_label(self.v)
         self._obs: Optional[Dict] = None
         self._obs_note = ""
         lay = QVBoxLayout(self); lay.setContentsMargins(4, 2, 4, 2); lay.setSpacing(2)
@@ -387,6 +388,7 @@ class TimeseriesTab(QWidget):
             if w is not None:
                 w.deleteLater()
         self.group = PanelGroup()
+        self.group.xlabel = grid_time_label(self.v)
         rows, cols = LAYOUTS[self.n]
         self.last_grid = (rows, cols)
         obs = self._observations() if self.obs_box.isChecked() else {}

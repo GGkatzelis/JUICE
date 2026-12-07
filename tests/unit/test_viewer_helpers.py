@@ -191,3 +191,26 @@ def test_carbon_and_nitrogen_numbers_come_from_the_species_table():
     assert (count("APINENE", "C"), count("APINENE", "N")) == (10, 0)
     assert (count("PAN", "C"), count("PAN", "N")) == (2, 1)
     assert (count("C12H26X", "C"), count("XQN", "N")) == (12, 1)          # not in the table: the name as a formula
+
+
+def test_a_time_axis_names_the_day_of_the_run():
+    """Until 1.0.2 the time axes of the viewer said 'Time of Day (UTC)' and nothing in a plot named the day
+    (F. Rohrer, 4 Dec 2026)."""
+    from juice.gui import experiment_plots as ep
+    day = ep._midnight_of("2012-08-18")
+    assert ep.time_axis_label(day, 16.3) == "Time of Day (UTC), 2012-08-18"
+    assert ep.time_axis_label(day, 24.0) == "Time of Day (UTC), 2012-08-18"                  # ends at midnight: one day
+    assert ep.time_axis_label(day, 40.0, "hour of day (UTC)") == "hour of day (UTC), 2012-08-18 to 2012-08-19"
+    assert ep.time_axis_label(day, 72.5) == "Time of Day (UTC), 2012-08-18 to 2012-08-21"
+    # a run whose time is counted from zero has no day: nothing is invented
+    assert ep.time_axis_label(ep.ENZ_EPOCH_UNIX, 12.0) == "Time of Day (UTC)"
+    assert ep.time_axis_label(None) == "Time of Day (UTC)" and ep.time_axis_label(float("nan")) == "Time of Day (UTC)"
+
+    class Viewer:
+        _midnight_unix = day
+        df = type("D", (), {"index": [6.0, 16.3]})()
+    assert ep.viewer_time_label(Viewer()) == "Time of Day (UTC), 2012-08-18"
+    assert ep.viewer_time_label(object(), "hour of day (UTC)") == "hour of day (UTC)"
+    # the panel grids: a shorter text with the day (a panel can be narrow), the text as before without one
+    from juice.gui.overview_tab import grid_time_label
+    assert grid_time_label(Viewer()) == "hour (UTC), 2012-08-18" and grid_time_label(object()) == "hour of day (UTC)"

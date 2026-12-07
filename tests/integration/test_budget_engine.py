@@ -154,6 +154,34 @@ def test_without_the_rate_files_nothing_is_shown_and_the_reason_is_given(exact_s
         engine.compute("A", df.iloc[:-3])
 
 
+def test_rate_files_of_a_run_written_as_the_compact_file_are_its_own(tmp_path):
+    """With the compact file the rate tables kv and pd are added to <stem>.cs.h5 after the npz file, minutes later
+    for a large mechanism.  1.0.2 compared the dates of the files and refused the npz file as 'older than the
+    results', so Process Analysis, Reactivity and Pathways were empty for such a run (a GECKO-A nonanal run:
+    npz 23:33:06, compact file finished 23:36:00).  The results count from the time their table was written.
+    (Since 1.0.3 the rates of such a run are read from the table kv of the compact file itself; the npz file is
+    read when the file has no rate tables, which is the run made here.)"""
+    import time
+    import netCDF4
+    import exact_small
+    from juice.core import run_rates as rr
+    js = exact_small.prepare(tmp_path, "fast", {"output_format": "h5", "rate_tables": False, "rate_npz": True}, rates=True)
+    exact_small.run(js)
+    h5 = js[:-5] + ".cs.h5"
+    npz, _man = rr.rate_files(js)
+    with netCDF4.Dataset(h5) as ds:
+        created = time.mktime(time.strptime(ds.getncattr("created"), "%Y-%m-%d %H:%M:%S"))
+    assert rr.results_written(h5) <= created
+    late = os.path.getmtime(npz) + 600                      # the rate tables finished ten minutes after the npz file
+    os.utime(h5, (late, late))
+    engine = rv.BudgetEngine()
+    assert engine.load_rates(js[:-5] + ".cs") is True and engine.note == ""
+    # rate files of an earlier run are still told apart: older than the time the results table was written
+    old = created - 3600
+    os.utime(npz, (old, old))
+    assert engine.load_rates(js[:-5] + ".cs") is False and "older than exact_small" in engine.note
+
+
 def test_reactions_that_read_the_same_stay_apart_and_na_is_a_species(tmp_path):
     from juice.core import run_rates as rr
     assert rr.parse_side("OH + 2*HO2 + 0.5*ch3o2") == [(1.0, "OH"), (2.0, "HO2"), (0.5, "CH3O2")]

@@ -46,12 +46,20 @@ except Exception:
     F = dict(base=13, title=14, label=13, tick=11, legend=11, small=10, readout=11)
 
 
+def grid_time_label(viewer) -> str:
+    """Label of the time axis of a panel grid: 'hour (UTC), 2012-08-18' (short, a panel can be narrow); without a
+    day of the run 'hour of day (UTC)' as before."""
+    text = ep.viewer_time_label(viewer, "hour (UTC)")
+    return text if text != "hour (UTC)" else "hour of day (UTC)"
+
+
 class PanelGroup:
     """The panels of one page share the time axis: a zoom or pan in one moves all."""
 
     def __init__(self):
         self.panels: List["InteractivePanel"] = []
         self.home = None            # (lo, hi) of the full time range
+        self.xlabel = "hour of day (UTC)"       # label of the time axis; the tab adds the day of the run
 
     def add(self, p: "InteractivePanel"):
         self.panels.append(p)
@@ -122,7 +130,7 @@ class InteractivePanel(QWidget):
         ax.set_title(self.title, loc="left", fontsize=F["title"], color=ACCENT, fontweight="bold", pad=4)   # above the axes: never under a legend
         ax.set_ylabel(ylabel, fontsize=F["label"], labelpad=3)
         if self.xlabel:
-            ax.set_xlabel("hour of day (UTC)", fontsize=F["label"], labelpad=2)
+            ax.set_xlabel(self.group.xlabel, fontsize=F["label"], labelpad=2)
         ax.tick_params(labelsize=F["tick"], pad=2, length=3); ax.grid(True, alpha=0.25)
         if self.ax2 is not None:
             self.ax2.set_ylabel(ylabel2, fontsize=F["label"], labelpad=3); self.ax2.tick_params(labelsize=F["tick"], pad=2, length=3)
@@ -308,6 +316,7 @@ class OverviewTab(QWidget):
         self.v = viewer
         self.spec = ep.spec_for_run(viewer.csv_path) if getattr(viewer, "csv_path", "") else None
         self.group = PanelGroup()
+        self.group.xlabel = grid_time_label(self.v)
         lay = QVBoxLayout(self); lay.setContentsMargins(4, 2, 4, 2); lay.setSpacing(2)
         self.head = QLabel(""); self.head.setWordWrap(True)
         self.head.setStyleSheet("color: #6a6a6a; font-size: 9pt; font-style: italic;")     # experiment notes: small, grey, italic
@@ -408,6 +417,7 @@ class OverviewTab(QWidget):
             if w is not None:
                 w.deleteLater()
         self.group = PanelGroup()
+        self.group.xlabel = grid_time_label(self.v)
         date = self._date()
         panels = getattr(self, PAGES[self.page.currentText()])()
         obs: Dict = {}; note: List[str] = []

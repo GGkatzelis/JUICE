@@ -19,6 +19,9 @@ If the data cannot be made public, write to the authors instead (addresses in [C
 
 1. Fork the repository, make a branch from `dev`, and install the development tools: `pip install -e .[dev]`.
    The branch `main` holds the latest release and changes only at a release; work between releases is on `dev`.
+   Between releases `juice/version.py` on `dev` carries the number of the next release with `.dev0`
+   (`1.0.3.dev0`), so that a result file says which code wrote it; a release sets the plain number, and the
+   first commit on `dev` after it the next one with `.dev0`.
 2. Make the change. For anything larger than a fix, open an issue first so we can agree on the approach;
    some long functions of the solver and the parsers are due to be split, and a large change there is best
    coordinated with us.

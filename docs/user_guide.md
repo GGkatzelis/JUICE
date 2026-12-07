@@ -40,6 +40,9 @@ It stays open, so the next window is one click away. The Chambers circle opens t
   `.elog` in the experiment window with the FACSIMILE import open on it.
 - **Shortcuts are not in git.** They hold this PC's paths, so run the script once after cloning.
   It also removes the separate "JUICE Results" icon of earlier versions.
+- **How many cores?** The box *Cores for a calculation* at the top of the start window: one number for
+  everything JUICE calculates on several cores, with the number of cores of this computer next to it. See
+  [Live settings](#live-settings) for what uses it.
 - **Which JUICE is running, and is there a newer one?** The start window names the version and its date, and
   below it one line says what the check for a new version found: *Checked at github.com/…: version … is the
   newest release*, or *An update is available: version … (installed: …)* with how to get it (`git pull` in the
@@ -173,9 +176,10 @@ columns.
   it says so in one red sentence above the buttons, and then this route is the one that runs your file.
 - **What you choose:** the file (`.easy` or `.elog`), its ENZ (found from `FILES[ENZ]`), include folders (for an
   `.easy`; an `.elog` holds its include files), the run folder, the solver profile (TWOSTEP is proposed: a
-  script that comes here is usually a large one), the result files, and three boxes, all ticked when the
-  window opens: the reaction rates in a npz file, the OH reactivity as a column, and the log of the window as a
-  text file.
+  script that comes here is usually a large one), the result files, and four boxes: the reaction rates in a
+  npz file (ticked only when the viewer needs it, see below), the OH reactivity as a column, the log of the
+  window as a text file, and writing the result files on this computer first (these three are ticked when the
+  window opens).
 - **Include folders without picking them:** a line `;EASY_DIR=dir1;dir2` in the `.easy` names folders for its
   include files (a comment for EASY and FACSIMILE; names that are not absolute are relative to the folder of
   the `.easy`), and so does the environment variable `EASY_DIR` (folders separated by `;`). The search order
@@ -195,14 +199,34 @@ columns.
   `python -m juice.core.juice_h5 convert <name>.cs` makes the compact file from text files afterwards. Options
   from code or in a scenario file: `output_format` (`cs`, `h5`, `both`) and `rate_tables` (true, false).
 - **The reaction rates in a npz file:** `<name>_kinetics.npz` and `<name>_reactions.csv`. Process Analysis,
-  Reactivity and Pathways in the viewer read these two files and nothing else, so the box decides whether those
-  tabs have data. It is independent of the rate tables: the tables are for you and for other programs, the npz
-  file is for the viewer. Option: `rate_npz`. (In the other windows one box, *Also write the reaction rates*,
-  still switches the tables and the npz file together: `export_kv_pd`.)
+  Reactivity and Pathways in the viewer take the rates of the run from one of two places. With the rate tables
+  in the compact file, they read the table `kv` of `<name>.cs.h5`, one reaction at a time: the file alone is
+  enough (it also holds the list of the reactions), a run of 130 000 reactions opens without loading 0.6 GB,
+  and the npz file is not needed. The box is then not ticked, and the run saves the time and the space of that
+  file. With text files, or without rate tables, the viewer has the rates only from the npz file (it does not
+  read the text `.kv` for them): the box is then ticked, and it decides whether those tabs have data. The box
+  follows the choice of the result files; you can still set it by hand. Option: `rate_npz`. (In the other
+  windows one box, *Also write the reaction rates*, switches the tables and the npz file together:
+  `export_kv_pd`; a run with the compact file then writes no npz file either.)
 - **OH reactivity as a column:** with the box ticked the results get a column `KOH` (1/s): the sum over the
   reactions of OH of rate constant × the other reactants, at every output time, from the same rate constants as
   the rate files (it equals the column `kOH` of the `.pd`). It needs no rate files. The OH radical is the species
   `OH`, or `GHO` in a script with GECKO-A names; the option `koh_species` names another one. Option: `koh_column`.
+- **Where the rates come from:** the rate constant and the turnover of every reaction are taken during the
+  run. After each output row the solver's own rate evaluation is called once more at the state that is
+  written, and what it holds is the row of the rate tables: the values the calculation worked with (the
+  settings of the row that produced the result, the species of the result). This is done in the row-by-row
+  modes TWOSTEP and warm BDF; the other modes, and a run with the option `rates_in_run = false`, evaluate all
+  settings and rate expressions again after the run, from the results. With `live_settings = false` the two
+  ways differ for rate constants that use a setting built from species (RO2, COA): taken during the run they
+  carry the value held during the row.
+- **Result files on this computer first:** for a run folder on a network drive the result files are written
+  into the temporary folder of this computer and moved to the run folder when they are complete, one copy each.
+  That is much faster than writing them over the network piece by piece. It is done when the local disk has
+  the space for the files (the log says which way was taken and why); until the move the run folder holds no
+  result file of the run. A run folder on a disk of this computer is written directly. Options: `local_write`
+  (`auto`, `true`, `false`) and `local_write_dir` (another local folder), also in `[solver]` of the settings
+  file.
 - **The log as a text file:** with the box ticked, `<name>_juice.log` in the run folder holds every line of the
   log of the window, each with the time at which it came. Its head names the JUICE version and the command of
   the run; its last line says how the run ended and after what time. The file is written line by line, so you
@@ -233,8 +257,9 @@ or drop a `.cs` file on the **JUICE** icon. Without a file, the viewer first ask
 the results of one experiment or of a study (a study opens in the study window).
 
 **Process Analysis, Reactivity and Pathways show the rates of the run itself.** The run writes the turnover of
-every reaction at every output time (`<name>_kinetics.npz`, `<name>.kv`) and the reactions with their
-coefficients (`<name>_reactions.csv`); the viewer reads these and calculates no rate a second time. A run made
+every reaction at every output time and the reactions with their coefficients: in the compact file
+`<name>.cs.h5` (tables `kv` and `reactions`), or as `<name>_kinetics.npz` and `<name>_reactions.csv` for a run
+with text files. The viewer reads these and calculates no rate a second time. A run made
 without them ("Also write the reaction rates …" unticked, `kv_pd=False`) leaves the three tabs empty, with a
 line that says so. In Process Analysis the bars on the right are the mean of the time window shown on the
 left: zoom the left panel, or type the window into *mean from … to …*; *whole run* sets it back. The first
@@ -577,8 +602,15 @@ earlier held them for an output step; with one-minute steps that moves O3, NOx a
 more. The old behaviour is `live_settings = "false"` in `settings.toml [solver]`, `--set live_settings=false`
 on `scenario_runner`, or `options={'live_settings': False}` in `juice.run`. `run_benchmark` uses it by
 default, because the FACSIMILE references were made that way (`--live` runs the default instead).
-Mechanisms with more than 20 000 reactions use four cores for the reaction terms (`ode_threads`);
-the results are identical to one core.
+Mechanisms with more than 20 000 reactions use several cores for the reaction terms; the results are
+identical to one core. How many is one choice for all of JUICE: the box **Cores** in the start window and in
+the window of *Run an EASY or elog file as it is* (both show the same number and say how many cores the
+computer has). Without a choice it is 4, or all cores of a computer with fewer. The choice is kept per user
+(`~/.juice/settings.json`; `python -m juice.core.cores` shows it, `python -m juice.core.cores 6` sets it) and
+is read by every run, also one started from the command line. A scenario file that names `ode_threads`, or
+`--threads` on the command line, keeps its own number for that run; `ode_threads` in `settings.toml [solver]`
+is the number for a user who chose none. The log of a run says how many cores it used and where the number
+came from. The number of runs a study makes side by side is another box (*Parallel runs* in the study window).
 
 ### Solver profiles: fast, precise or twostep
 

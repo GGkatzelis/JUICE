@@ -69,6 +69,21 @@ def test_a_copy_that_is_ahead_of_the_release_and_a_branch_that_moved(site):
     assert "has commits that are not in this copy (newest abc1234)" in text and "git fetch origin" in text and level == "update"
 
 
+def test_a_copy_of_the_branch_dev_is_ahead_of_the_last_release_and_behind_the_next(site, monkeypatch):
+    monkeypatch.setattr(version, "__version__", "1.0.3.dev0")
+    site["release"] = {"version": "1.0.2", "date": "2026-12-04"}
+    text, level = uc.message(uc.check())
+    assert "this copy (version 1.0.3.dev0" in text and "is ahead of it" in text and level == "ok"
+    site["release"] = {"version": "1.0.3", "date": "2026-12-20"}
+    res = uc.check()
+    assert res["state"] == "update" and "An update is available: version 1.0.3 of 2026-12-20" in uc.message(res)[0]
+
+
+def test_the_result_files_carry_the_version_of_the_code_that_wrote_them():
+    from juice.core import scenario_runner as sr
+    assert sr._juice_header("case").startswith(f"Calculated by JUICE v{version.__version__}  ")
+
+
 def test_the_site_is_asked_once_per_interval_and_not_at_all_when_switched_off(site, monkeypatch):
     first = uc.check_cached()
     again = uc.check_cached()
@@ -85,6 +100,9 @@ def test_the_site_is_asked_once_per_interval_and_not_at_all_when_switched_off(si
 
 def test_versions_are_compared_as_numbers_and_the_settings_are_read(tmp_path, monkeypatch):
     assert uc._vtuple("1.0.10") > uc._vtuple("1.0.9") and uc._vtuple("v1.1") > uc._vtuple("1.0.12")
+    assert uc._vtuple("1.0") == uc._vtuple("1.0.0") == uc._vtuple("v1.0.0")
+    # the number of the branch dev between two releases: after the last release, before the next one
+    assert uc._vtuple("1.0.2") < uc._vtuple("1.0.3.dev0") < uc._vtuple("1.0.3.dev1") < uc._vtuple("1.0.3") < uc._vtuple("1.0.4.dev0")
     toml = tmp_path / "settings.toml"
     toml.write_text('[updates]\ncheck = false\nrepository = "https://github.com/someone/JUICE.git"\ninterval_hours = 2\n')
     monkeypatch.setenv("JUICE_UPDATE_CHECK", "on")

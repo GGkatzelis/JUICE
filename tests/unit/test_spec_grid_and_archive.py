@@ -186,3 +186,72 @@ def test_a_file_is_listed_and_read_once_per_session(tmp_path):
     assert es._archive_column(c, "jNO2", grid, 0.0) is not None         # still from the session's memory
     es.clear_archive_cache()
     assert es._archive_column(c, "jNO2", grid, 0.0) is None             # forgotten: the file is looked for again
+
+
+# ── observations for the viewer: the file names of the older years, and what the observation file says ──
+def test_the_oh_reactivity_is_found_under_the_file_name_of_its_year(tmp_path):
+    """Until 1.0.2 the kOH measurement was looked for under two names only; the days of 2011 to 2013 have it as
+    LIF_Container_TauOH.kOH.nc and those of 2015 as LIF-SAPHIR.kOH.nc, so the viewer showed no measured kOH for a
+    nonanal experiment of 2012-08-18 (F. Rohrer, 4 Dec 2026)."""
+    from juice.gui import experiment_plots as ep
+    assert [c[0] for c in ep.obs_candidates("kOH")] == ["SAPHIR.LP_LIF.kOH.nc", "LIF_SAPHIR.kOH.nc", "LIF-SAPHIR.kOH.nc",
+                                                         "LIF_Container_TauOH.kOH.nc"]
+    write_nc(tmp_path, "LIF_Container_TauOH.kOH.nc", {"kOH": [2.0, 2.5, 8.0, 7.5]})
+    obs, checked = ep.extract_observations(str(tmp_path), DATE, ["kOH", "NO"])
+    assert checked == ["kOH", "NO"] and set(obs) == {"kOH"}
+    hours, values, label, kind = obs["kOH"]
+    assert list(values) == [2.0, 2.5, 8.0, 7.5] and hours[0] == pytest.approx(10.0) and kind == "s-1"
+    assert label == "kOH (LIF container, TauOH)"
+    # the current name wins when the day has both
+    write_nc(tmp_path, "SAPHIR.LP_LIF.kOH.nc", {"kOH": [1.0] * 4})
+    obs, _ = ep.extract_observations(str(tmp_path), DATE, ["kOH"])
+    assert list(obs["kOH"][1]) == [1.0] * 4 and obs["kOH"][2] == "kOH (LP-LIF)"
+
+
+def test_the_observation_file_names_the_file_that_was_read(tmp_path):
+    """The '# series:' line and the label named the file and the instrument of the current archive also when the
+    series came from a file of the older naming (NO of 2012 read from NOxContainer.no.nc was written as
+    SAPHIR.TR43.NO_NO2_NOx.nc, 'NO (TR43)')."""
+    from juice.gui import experiment_plots as ep
+    write_nc(tmp_path, "NOxContainer.no.nc", {"NO": [1.5] * 4})
+    write_nc(tmp_path, "SAPHIR.TwoBTech_1014.O3.nc", {"O3": [40.0] * 4})
+    out = tmp_path / "run"; out.mkdir()
+    status = []
+    obs = ep.load_observations(str(tmp_path), DATE, ["NO", "O3"], cache_dir=str(out), status=status)
+    assert obs["NO"][2] == "NO (NOxContainer)" and obs["O3"][2] == "O3 (2B)"
+    path = ep.observation_file(str(out), DATE)
+    assert ep.observation_sources(path) == {"NO": f"{DATE}.NOxContainer.no.nc", "O3": f"{DATE}.SAPHIR.TwoBTech_1014.O3.nc"}
+    assert ep.observation_names_version(path) == ep.OBS_NAMES_VERSION
+    again = ep.load_observations(str(tmp_path), DATE, ["NO", "O3"], cache_dir=str(out))        # from the file: same labels
+    assert again["NO"][2] == "NO (NOxContainer)" and list(again["NO"][1]) == [1.5] * 4
+
+
+def test_an_observation_file_of_an_older_version_is_looked_through_once_more(tmp_path):
+    """A file extracted before a file name was known says 'checked: kOH' and has no kOH; it is read from the
+    archive again when the archive has the series now, once, and never when a field case wrote the file."""
+    from juice.gui import experiment_plots as ep
+    write_nc(tmp_path, "SAPHIR.TwoBTech_1014.O3.nc", {"O3": [40.0] * 4})
+    write_nc(tmp_path, "LIF_Container_TauOH.kOH.nc", {"kOH": [8.0] * 4})
+    out = tmp_path / "run"; out.mkdir()
+    path = ep.observation_file(str(out), DATE)
+    old = (f"# JUICE observations for {DATE}, extracted 2026-12-01 10:00 from somewhere\n# hour_utc = hours\n"
+           "# checked: " + ",".join(sorted(ep.OBS_MAP)) + f"\n# series: O3|O3 (2B)|ppb|{DATE}.SAPHIR.TwoBTech_1014.O3.nc|O3|ppb|1|1\n"
+           "hour_utc,key,value\n10.000000,O3,39\n")
+    open(path, "w", encoding="utf-8").write(old)
+    ep._LOOKED_AGAIN.clear()
+    status = []
+    obs = ep.load_observations(str(tmp_path), DATE, None, cache_dir=str(out), status=status)
+    assert set(obs) == {"O3", "kOH"} and "re-extracted" in status[0] and list(obs["O3"][1]) == [40.0] * 4
+    assert ep.observation_names_version(path) == ep.OBS_NAMES_VERSION
+    # a file of a field case (its own table, no archive) is left as it is, whatever the archive holds
+    field = old.replace(", extracted 2026-12-01 10:00 from somewhere", ", written by field_scenario.py from n.csv (field case x)")
+    open(path, "w", encoding="utf-8").write(field)
+    ep._LOOKED_AGAIN.clear()
+    obs = ep.load_observations(str(tmp_path), DATE, None, cache_dir=str(out))
+    assert set(obs) == {"O3"} and list(obs["O3"][1]) == [39.0] and open(path, encoding="utf-8").read() == field
+    # an old file whose missing series the archive does not have either is used as it is
+    os.remove(os.path.join(str(tmp_path), *DATE.split("-"), f"{DATE}.LIF_Container_TauOH.kOH.nc"))
+    open(path, "w", encoding="utf-8").write(old)
+    ep._LOOKED_AGAIN.clear()
+    obs = ep.load_observations(str(tmp_path), DATE, None, cache_dir=str(out))
+    assert set(obs) == {"O3"} and open(path, encoding="utf-8").read() == old

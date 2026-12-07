@@ -394,7 +394,8 @@ def _carbon_class(name, parent_voc=None):
 # ─────────────────────────────────────────────────────────────────────────────
 class BudgetEngine:
     """Process Analysis, Reactivity and Pathways from the reaction rates the run itself wrote (juice.core.run_rates:
-    <stem>_kinetics.npz and <stem>_reactions.csv).  No setting and no rate expression is evaluated here.  Until
+    the rate table of the compact file <stem>.cs.h5, else <stem>_kinetics.npz and <stem>_reactions.csv).  No
+    setting and no rate expression is evaluated here.  Until
     30 Nov 2026 this class calculated every rate a second time from the columns of the .cs, and differently from
     the run where a setting read an ENZ column, for O1D and for RH (F. Rohrer: 2027 of 7734 turnovers).  A run
     without the rate files has nothing to show: `note` says why, and the tabs print it."""
@@ -418,6 +419,8 @@ class BudgetEngine:
     def load_rates(self, result_path):
         """The rate files that belong to a result (.cs) or scenario (.json) file.  True when they are there."""
         from juice.core import run_rates as rr
+        if self.rates is not None:
+            self.rates.close()                  # rates read from a compact file keep it open
         try:
             self.rates, self.note = rr.RunRates.load(result_path), ""
         except rr.RatesMissing as e:
@@ -2059,7 +2062,7 @@ class ResultsViewer(QMainWindow):
         ax_ts.set_ylim(_ylim)
         ax_ts.callbacks.connect('xlim_changed', self._pa_zoomed)   # zooming or panning selects the window of the means
 
-        ax_ts.set_xlabel("Time of Day (UTC)", fontweight='bold')
+        ax_ts.set_xlabel(self.time_label(), fontweight='bold')
         ax_ts.xaxis.set_major_formatter(FuncFormatter(_fmt_hhmm))
         ax_ts.set_ylabel("Flux (ppb hr⁻¹)", fontweight='bold')
         ax_ts.set_title(f"Process Analysis: {species}", fontweight='bold')
@@ -2142,11 +2145,16 @@ class ResultsViewer(QMainWindow):
         self.pa_canvas.draw()
 
     # ── Timeseries axis helpers ───────────────────────────────────────────────
+    def time_label(self, base: str = "Time of Day (UTC)") -> str:
+        """The label of a time axis of this run, with its day: 'Time of Day (UTC), 2012-08-18'."""
+        from juice.gui import experiment_plots as _ep
+        return _ep.viewer_time_label(self, base)
+
     def init_axes(self):
         self._color_index = 0
         self.fig.clear()
         self.ax1 = self.fig.add_subplot(111)
-        self.ax1.set_xlabel("Time of Day (UTC)", fontweight='bold')
+        self.ax1.set_xlabel(self.time_label(), fontweight='bold')
         self.ax1.xaxis.set_major_formatter(FuncFormatter(_fmt_hhmm))
         self.ax1.grid(True, linestyle='--', alpha=0.4)
         self.ax2 = self.ax1.twinx()
@@ -2471,7 +2479,7 @@ class ResultsViewer(QMainWindow):
                            ls='-', marker='o', markersize=2, alpha=0.85,
                            label='Measured k_OH (SAPHIR)', zorder=6)
 
-        ax_ts.set_xlabel("Time of Day (UTC)", fontweight='bold')
+        ax_ts.set_xlabel(self.time_label(), fontweight='bold')
         ax_ts.xaxis.set_major_formatter(FuncFormatter(_fmt_hhmm))
         ax_ts.set_ylabel(f"k_{radical} (s⁻¹)", fontweight='bold')
         ax_ts.set_title(f"Total {radical} Reactivity", fontweight='bold')
@@ -3543,7 +3551,7 @@ class ResultsViewer(QMainWindow):
             ax.set_ylabel(f"[{unit_lbl}]", fontsize=13)
             ax.set_title(sp, fontweight='bold', fontsize=12, loc='left')
             ax.xaxis.set_major_formatter(FuncFormatter(_fmt_hhmm))
-            ax.set_xlabel("Time of Day (UTC)")
+            ax.set_xlabel(self.time_label())
             ax.yaxis.get_major_formatter().set_useOffset(False)
             ax.legend(loc='lower right', bbox_to_anchor=(1, 1.01), ncol=1,
                       fontsize=11, borderaxespad=0, framealpha=0.85).set_draggable(True)
@@ -3658,7 +3666,7 @@ class ResultsViewer(QMainWindow):
             ax.plot(common_t, ref_plot, label=f"{sp} {self._cmp_ref_label}",
                     lw=1.5, color='darkorange', ls='--', zorder=2)
         ax.xaxis.set_major_formatter(FuncFormatter(_fmt_hhmm))
-        ax.set_xlabel("Time of Day (UTC)", fontsize=13)
+        ax.set_xlabel(self.time_label(), fontsize=13)
         ax.set_ylabel(lax_lbl, fontsize=13)
         _sig_str = f"   σ={sigma*100:.3g}%" if np.isfinite(sigma) else ""
         ax.set_title(f"{sp}   m={slope:.3f}{_sig_str}",
@@ -3985,7 +3993,7 @@ class ResultsViewer(QMainWindow):
                 self._cb_exclude.setText(", ".join(have + new))
 
         # ── Axes formatting ───────────────────────────────────────────────
-        ax.set_xlabel('Time of Day (UTC)')
+        ax.set_xlabel(self.time_label())
         ax.set_ylabel('Carbon content (ppb-C)')
         ax.xaxis.set_major_formatter(FuncFormatter(_fmt_hhmm))
         ax.set_xlim(t[0], t[-1])
@@ -4275,7 +4283,7 @@ class ResultsViewer(QMainWindow):
             ax.plot(t, total, color='black', lw=1.5, ls='--',
                     label='Total tracked N', zorder=10)
 
-        ax.set_xlabel('Time of Day (UTC)')
+        ax.set_xlabel(self.time_label())
         ax.set_ylabel('Nitrogen content (ppb-N)')
         ax.xaxis.set_major_formatter(FuncFormatter(_fmt_hhmm))
         ax.set_xlim(t[0], t[-1])
@@ -4747,7 +4755,7 @@ class ResultsViewer(QMainWindow):
                        label='Selected time')
 
         ax.xaxis.set_major_formatter(FuncFormatter(_fmt_hhmm))
-        ax.set_xlabel("Time of day (UTC)", fontsize=13)
+        ax.set_xlabel(self.time_label("Time of day (UTC)"), fontsize=13)
         ax.set_title("Injections & roof status   (drag to select time)", fontsize=12, fontweight='bold')
         ax.grid(True, ls='--', alpha=0.35)
         if ax.get_legend_handles_labels()[0]:
@@ -5583,7 +5591,8 @@ def show_results(out_path, toml_path=None):
     t_hours = (df.index - midnight_unix) / 3600.0
 
     fig, ax1 = plt.subplots(figsize=(12, 6))
-    ax1.set_xlabel('Time of Day (UTC)')
+    from juice.gui import experiment_plots as _ep
+    ax1.set_xlabel(_ep.time_axis_label(midnight_unix + _NC_EPOCH_OFFSET, float(t_hours.max())))
     ax1.xaxis.set_major_formatter(plt.FuncFormatter(_fmt_hhmm))
     ax1.set_ylabel('Mixing Ratio (ppb)', color='black')
 

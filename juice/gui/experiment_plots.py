@@ -39,18 +39,24 @@ OBS_MAP: Dict[str, Tuple[str, str, str, float, str, str]] = {
     "kOH":  ("SAPHIR.LP_LIF.kOH.nc",                         "kOH",     "s-1",  1.0,    "kOH (LP-LIF)",     "s-1"),
     "jNO2": ("SAPHIR.SR.jNO2.nc",                            "jNO2",    "s-1",  1.0,    "jNO2 (SR)",        "s-1"),
 }
-# Older archive naming (e.g. 2017): tried after the OBS_MAP file; same variable unit as there.
-OBS_OLD_NAMES: Dict[str, List[Tuple[str, str]]] = {
-    "NO":  [("NOxContainer.no.nc", "NO")],
-    "NO2": [("NOxContainer.no2.nc", "NO2")],
-    "O3":  [("NOxContainer.o3_uv.nc", "O3")],
-    "CO":  [("NOxContainer_PICARRO.CO.nc", "CO")],
+# Older archive naming: tried in this order after the OBS_MAP file; same variable unit as there.  An entry is
+# (file suffix, variable) or (file suffix, variable, label): the label says where the series comes from when the
+# OBS_MAP label names an instrument the older file does not come from.
+# kOH: 2019 and later SAPHIR.LP_LIF.kOH.nc, 2015 LIF-SAPHIR.kOH.nc, 2011 to 2013 LIF_Container_TauOH.kOH.nc.
+OBS_OLD_NAMES: Dict[str, List[tuple]] = {
+    "NO":  [("NOxContainer.no.nc", "NO", "NO (NOxContainer)")],
+    "NO2": [("NOxContainer.no2.nc", "NO2", "NO2 (NOxContainer)")],
+    "O3":  [("NOxContainer.o3_uv.nc", "O3", "O3 (NOxContainer, UV)")],
+    "CO":  [("NOxContainer_PICARRO.CO.nc", "CO", "CO (NOxContainer, Picarro)")],
     "OH":  [("LIF_SAPHIR.ROx.nc", "OH_LIF")],
     "HO2": [("LIF_SAPHIR.ROx.nc", "HO2_LIF")],
     "RO2": [("LIF_SAPHIR.ROx.nc", "RO2_LIF")],
-    "kOH": [("LIF_SAPHIR.kOH.nc", "kOH")],
+    "kOH": [("LIF_SAPHIR.kOH.nc", "kOH", "kOH (LIF)"), ("LIF-SAPHIR.kOH.nc", "kOH", "kOH (LIF)"),
+            ("LIF_Container_TauOH.kOH.nc", "kOH", "kOH (LIF container, TauOH)")],
     "jNO2": [("saphir_photolysis.jno2.nc", "jNO2")],
 }
+OBS_NAMES_VERSION = 2                   # raised when file names are added above: an observation file written with an
+                                        # older list is looked through again for the series it does not have
 ENZ_EPOCH_UNIX = 946684800.0            # 2000-01-01 00:00 UTC
 
 
@@ -160,6 +166,50 @@ def _midnight_of(date: str) -> float:
 ObsDict = Dict[str, Tuple[np.ndarray, np.ndarray, str, str]]
 
 
+class ObsSeries(tuple):
+    """(hours, values, label, kind) of one series as everywhere, plus .source = (file name, variable) it was read
+    from, so that the observation file names the file that was read and not the one that was looked for first."""
+    source: Tuple[str, str] = ("", "")
+
+
+def obs_candidates(key: str) -> List[Tuple[str, str, str]]:
+    """[(file suffix, variable, label)] in the order in which the archive is searched for `key`."""
+    suffix, var, _unit, _factor, label, _kind = OBS_MAP[key]
+    out = [(suffix, var, label)]
+    for entry in OBS_OLD_NAMES.get(key, []):
+        out.append((entry[0], entry[1], entry[2] if len(entry) > 2 else label))
+    return out
+
+
+def time_axis_label(midnight_unix, last_hour=None, base: str = "Time of Day (UTC)") -> str:
+    """The label of a time axis with the day it belongs to: 'Time of Day (UTC), 2012-08-18'; for a run that goes
+    past midnight 'Time of Day (UTC), 2012-08-18 to 2012-08-19' (the hours count on from the first day).  A run
+    whose time is counted from zero (its first day would read as a day of the year 2000) gets no date."""
+    import datetime as _dt
+    try:
+        m = float(midnight_unix)
+        if not np.isfinite(m) or m < ENZ_EPOCH_UNIX + 366 * 86400.0:
+            return base
+        first = _dt.datetime.fromtimestamp(m, _dt.timezone.utc)
+        text = f"{base}, {first:%Y-%m-%d}"
+        if last_hour is not None and np.isfinite(float(last_hour)) and float(last_hour) > 24.0:
+            days = int((float(last_hour) - 1e-9) // 24.0)
+            text += f" to {first + _dt.timedelta(days=days):%Y-%m-%d}"
+        return text
+    except Exception:
+        return base
+
+
+def viewer_time_label(viewer, base: str = "Time of Day (UTC)") -> str:
+    """time_axis_label() for the run a results viewer shows (its midnight and the last hour of its time axis)."""
+    last = None
+    try:
+        last = float(np.nanmax(np.asarray(viewer.df.index, dtype=float)))
+    except Exception:
+        pass
+    return time_axis_label(getattr(viewer, "_midnight_unix", None), last, base)
+
+
 def extract_observations(archive_root: str, date: str, keys: Optional[List[str]] = None) -> Tuple[ObsDict, List[str]]:
     """Read the mapped instrument files of that day straight from the archive.
     Returns ({key: (hours since the day's midnight UTC, values in model unit, label, kind)}, keys looked for)."""
@@ -174,14 +224,15 @@ def extract_observations(archive_root: str, date: str, keys: Optional[List[str]]
         return out, keys
     midnight = _midnight_of(date)
     for key in keys:
-        suffix, var, _unit, factor, label, kind = OBS_MAP[key]
-        t_s = vals = None
-        for suf, vname in [(suffix, var)] + OBS_OLD_NAMES.get(key, []):      # current name, then the older archive naming
+        _suffix, _var, _unit, factor, label, kind = OBS_MAP[key]
+        t_s = vals = None; source = ("", "")
+        for suf, vname, lab in obs_candidates(key):              # current name, then the older archive naming
             p = os.path.join(day, f"{date}.{suf}")
             if not os.path.isfile(p):
                 continue
             try:
                 t_s, vals = read_nc_variable(p, vname)           # seconds since 2000-01-01 (ENZ epoch)
+                label = lab; source = (f"{date}.{suf}", vname)
                 break
             except Exception:
                 continue
@@ -192,7 +243,8 @@ def extract_observations(archive_root: str, date: str, keys: Optional[List[str]]
         ok = np.isfinite(v)
         if ok.sum() == 0:
             continue
-        out[key] = (hours[ok], v[ok], label, kind)
+        series = ObsSeries((hours[ok], v[ok], label, kind)); series.source = source
+        out[key] = series
     return out, keys
 
 
@@ -265,11 +317,14 @@ def write_observation_file(path: str, obs: ObsDict, keys_checked: List[str], dat
     import datetime as _dt
     lines = [f"# JUICE observations for {date}, extracted {_dt.datetime.now():%Y-%m-%d %H:%M} from {source}",
              "# hour_utc = hours since 00:00 UTC of that day; value in the model unit of the kind column",
-             "# checked: " + ",".join(keys_checked)]
+             "# checked: " + ",".join(keys_checked),
+             f"# file names: {OBS_NAMES_VERSION}"]
     for key in keys_checked:
         if key in obs:
             suffix, var, unit, factor, label, kind = OBS_MAP[key]
-            lines.append(f"# series: {key}|{label}|{kind}|{date}.{suffix}|{var}|{unit}|{factor:g}|{len(obs[key][0])}")
+            label, kind = obs[key][2] or label, obs[key][3] or kind          # as the series was read ...
+            fname, vname = getattr(obs[key], "source", ("", ""))             # ... and from the file it was read from
+            lines.append(f"# series: {key}|{label}|{kind}|{fname or date + '.' + suffix}|{vname or var}|{unit}|{factor:g}|{len(obs[key][0])}")
     lines.append("hour_utc,key,value")
     for key in keys_checked:
         if key not in obs:
@@ -298,6 +353,20 @@ def observation_sources(path: str) -> Dict[str, str]:
     except OSError:
         pass
     return out
+
+
+def observation_names_version(path: str) -> int:
+    """The '# file names:' number of an observation file (1 for a file written before the line existed)."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                if not line.startswith("#"):
+                    break
+                if line.startswith("# file names:"):
+                    return int(line.split(":", 1)[1].strip())
+    except (OSError, ValueError):
+        pass
+    return 1
 
 
 def read_observation_file(path: str) -> Tuple[ObsDict, List[str], str]:
@@ -332,6 +401,9 @@ def read_observation_file(path: str) -> Tuple[ObsDict, List[str], str]:
     return obs, checked, header
 
 
+_LOOKED_AGAIN: set = set()             # observation files already looked through again in this session
+
+
 def load_observations(archive_root: str, date: str, keys: Optional[List[str]] = None,
                       midnight_unix: Optional[float] = None, cache_dir: str = "",
                       status: Optional[List[str]] = None) -> ObsDict:
@@ -348,7 +420,20 @@ def load_observations(archive_root: str, date: str, keys: Optional[List[str]] = 
     if cache and os.path.isfile(cache):
         try:
             cached, checked, header = read_observation_file(cache)
-            if all(k in checked for k in keys):
+            # A file extracted from the archive with an older list of file names is looked through once more for the
+            # series it lacks (once per session; never a file a field case wrote from its own table).
+            newly = []
+            lacking = [k for k in keys if k in OBS_MAP and k not in cached]
+            if (lacking and ", extracted " in header and cache not in _LOOKED_AGAIN
+                    and observation_names_version(cache) < OBS_NAMES_VERSION):
+                _LOOKED_AGAIN.add(cache)
+                day = archive_day(archive_root, date) if date else ""
+                newly = [k for k in lacking if day
+                         and any(os.path.isfile(os.path.join(day, f"{date}.{suf}")) for suf, _v, _l in obs_candidates(k))]
+            if newly:
+                note = ("observation file was written before " + ", ".join(newly) + " could be found under the file "
+                        "name of that year — re-extracted")
+            elif all(k in checked for k in keys):
                 obs = dict(cached) if all_of_file else {k: v for k, v in cached.items() if k in keys}
                 note = f"from {os.path.basename(cache)} ({header.split(', extracted')[0].replace('JUICE observations for ', '')})"
             else:

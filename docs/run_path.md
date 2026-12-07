@@ -130,7 +130,8 @@ lists it.
 | **Step in** | the solver profile (below); `kv_pd=False` makes the run faster but leaves Process Analysis empty |
 
 The run is five calls in order: `_setup_environment` → `_build_mechanism` → `_solve` →
-`_export_results` → `_export_kinetics`.
+`_export_results` → `_export_kinetics`. The rate constants and turnovers of the rate output are taken
+during the integration, one row after each output row (option `rates_in_run`).
 
 The three profiles are set in `settings.toml` `[solver.profiles]` and chosen with `solver=`:
 
@@ -148,7 +149,7 @@ hand: `python -m juice.core.scenario_runner <name>.json --solver precise`.
 | | |
 |---|---|
 | **Files** | `juice/api.py` (`Results`), `run_benchmark.py` (`parse_cs_file`), `results_viewer.py` |
-| **Reads** | `<name>.cs`; for Process Analysis, Reactivity and Pathways the rates the run wrote (`<name>_kinetics.npz`, `<name>_reactions.csv`; `juice/core/run_rates.py`) |
+| **Reads** | `<name>.cs`; for Process Analysis, Reactivity and Pathways the rates the run wrote (the tables `kv` and `reactions` of the compact file `<name>.cs.h5`, else `<name>_kinetics.npz` and `<name>_reactions.csv`; `juice/core/run_rates.py`) |
 | **Does** | reads the columns into a table. `ppb()` converts with the model's air density (column `M`) |
 | **Step in** | anything you do with the numbers. `r.df` is a pandas DataFrame |
 

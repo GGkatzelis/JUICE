@@ -4,6 +4,75 @@ One entry per release, newest first. The branch `main` always holds the latest r
 is on the branch `dev`. To update an installation, run `git pull` in the JUICE folder (and `pip install -e .`
 again if the entry says the dependencies changed).
 
+## On `dev`, not yet released (version 1.0.3.dev0)
+
+- **The reaction rates are taken during the run, row by row.** After each output row the rate evaluation of
+  the solver is called once more at the state that is written; the rate constant and the turnover of every
+  reaction are copied from its buffers as the row of the rate tables (`.kv`, `.pd`, the rates of the viewer,
+  the column `KOH`). Until now all settings and all rate expressions were evaluated a second time after the
+  run, from the results. For a GECKO-A nonanal run (129 061 reactions, 620 output times) that took 57 s; the
+  rows taken during the run cost 2.3 s, and the whole run went from 5 min 34 s to 4 min 35 s. The result
+  files are the same value for value on nonanal (TWOSTEP), on a limonene run with per-species partitioning
+  (TWOSTEP and BDF) and on a RACM2 run (TWOSTEP and BDF); with live settings the numbers of the two ways
+  differ by rounding in float64 at most (3e-15 relative). **One case changes:** with `live_settings = false`
+  the rate constants that depend on a setting built from species (the RO2 sum, COA) are now written with the
+  value held during the row, which is what the calculation used; the former calculation wrote them with the
+  value of the row's end state. The results (`.cs`) are untouched. Taken during the run: the row-by-row modes
+  TWOSTEP and warm BDF of a scenario from an EASY or elog file; every other mode calculates the rates after
+  the run as before, and so does a run with the option `rates_in_run = false` (F. Rohrer).
+- **One box for the number of cores.** *Cores for a calculation* in the start window, and *Cores* in the window
+  of "Run an EASY or elog file as it is", set how many cores a calculation uses; next to it stands the number
+  of cores of the computer, which is the largest number that can be chosen. It is one choice for all of JUICE,
+  kept per user (`~/.juice/settings.json`; `python -m juice.core.cores [number | default]`) and read by every
+  run, also one started from the command line. Without a choice: 4, or all cores of a computer with fewer.
+  Until now the number was `ode_threads` in the settings file, with no place in a window. A scenario file or a
+  command line that names `ode_threads` keeps its own number; the log of a run says how many cores it used and
+  where the number came from, and the compact file stores it (`cores_used`). What uses it today: the reaction
+  terms of mechanisms with at least 20 000 reactions (results identical to one core) (F. Rohrer).
+- **The viewer reads the reaction rates from the compact file; the npz file is no longer needed for such a
+  run.** Process Analysis, Reactivity and Pathways take rate constant and turnover from the table `kv` of
+  `<name>.cs.h5`, one reaction at a time, and the list of the reactions from the same file (new table
+  `reactions`). A run written as the compact file with rate tables therefore writes no `<name>_kinetics.npz`
+  and no `<name>_reactions.csv` any more (run option `rate_npz = true`, or the box of the run window, writes
+  them all the same). For a GECKO-A nonanal run (129 061 reactions, 620 output times) that is 0.32 GB and 20 to
+  60 s less to write, and the viewer no longer loads 0.64 GB of rates when it opens the run. The numbers are
+  the same: every reaction of that run read from the compact file equals the npz file. Runs with text files,
+  and runs without rate tables, keep the npz file. A compact file written before this version has the table
+  `kv` but not the list of the reactions: its `<name>_reactions.csv` or its npz file is used, as before
+  (F. Rohrer).
+- **The branch `dev` has a version number of its own between releases:** the number of the next release with
+  `.dev0`, now `1.0.3.dev0`. Until now `dev` kept the number of the last release, so a result file written by
+  the code of `dev` said `Calculated by JUICE v1.0.2` like one written by the release. The check for a newer
+  release counts `1.0.3.dev0` as after 1.0.2 and before 1.0.3 (F. Rohrer).
+- **The result files are written on this computer first and moved to the run folder at the end** when the run
+  folder is on a network drive and this computer has the space for them (run option `local_write` = `auto`,
+  the default; `true`: always; `false`: straight into the run folder, as before; `local_write_dir` names the
+  local folder, default the temporary folder of the system; box in the window of "Run an EASY or elog file as
+  it is", `--local-write` / `--no-local-write` of `easy_direct`). The compact file and the rate tables are
+  written in many small pieces: for a GECKO-A nonanal run that took 231 s on a network drive and about 40 s on
+  the local disk. Each file is copied under the name `<file>.part` and gets its name when it is complete; the
+  log says which way was taken, why, and the speed of the copy. A run folder on a disk of this computer is
+  written directly, as before. The files are the same either way (F. Rohrer).
+- **Fault of 1.0.2: Process Analysis, Reactivity and Pathways were empty for a run written as the compact file
+  with rate tables** (the choice the window of "Run an EASY or elog file as it is" proposes) when the mechanism
+  is large. The rate tables are added to `<name>.cs.h5` after the npz file, minutes later for 129 000 reactions,
+  and the viewer took the npz file for that of an earlier run because it was older than the results file. The
+  results now count from the time their table was written (`run_rates.results_written`). Runs made with 1.0.2
+  open with their rates; nothing has to be run again. Rate files of an earlier run are still refused.
+- **The time axes of the results viewer name the day of the run**: "Time of Day (UTC), 2012-08-18" in the
+  tabs, "hour (UTC), 2012-08-18" under the panel grids of Overview and Timeseries, and "… to 2012-08-19" for a
+  run that goes past midnight. Before, nothing in a plot said which day it showed. A run whose time is counted
+  from zero has no day and keeps the label it had (`ResultsViewer.time_label()`; F. Rohrer).
+- **The measured OH reactivity of the older archive years is found**: the kOH file is `LIF_Container_TauOH.kOH.nc`
+  on the days of 2011 to 2013 and `LIF-SAPHIR.kOH.nc` in 2015; the viewer knew two other names only and showed
+  no measured kOH for an experiment of 2012. An observation file written before is read from the archive once
+  more when the archive has a series the file lacks (a file a field case wrote from its own table is never
+  touched).
+- **The observation file names the file each series was read from**, and the label in the plots says where an
+  older series comes from: NO of 2012 is "NO (NOxContainer)" from `NOxContainer.no.nc`. Before, the file and the
+  label named the file and the instrument of the current archive ("NO (TR43)", `SAPHIR.TR43.NO_NO2_NOx.nc`)
+  also when another file had been read.
+
 ## 1.0.2 — 4 December 2026
 
 - **Run an EASY or elog file as it is** (Chambers menu, File menu, `python -m juice.core.easy_direct`): a script

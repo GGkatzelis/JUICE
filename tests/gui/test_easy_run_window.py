@@ -54,18 +54,25 @@ def test_choosing_a_file_fills_the_rest(app, settings, tmp_path):
     assert "a FACSIMILE run of the same name is in the folder of the file (scene_04.fac, scene_04.out, scene_04.cs)" in w.found.text()
     w.file.setText(start); w._file_changed(start)
     assert [w.solver.itemData(i) for i in range(w.solver.count())] == ["fast", "precise", "twostep"]
-    # what this window proposes: TWOSTEP, one compact file with the rate tables, the npz file of the viewer, the KOH
-    # column and the log as a file
+    # what this window proposes: TWOSTEP, one compact file with the rate tables (the viewer reads the rates from it,
+    # so no npz file), the KOH column and the log as a file
     assert w.solver.currentData() == "twostep" and w.output.currentData() == "h5+rates"
-    assert w.npz.isChecked() and w.koh.isChecked() and w.logbox.isChecked()
+    assert not w.npz.isChecked() and w.koh.isChecked() and w.logbox.isChecked()
+    for key, needed in (("text", True), ("h5", True), ("text+rates", True), ("both", True), ("both+rates", False), ("h5+rates", False)):
+        w.output.setCurrentIndex(w.output.findData(key))
+        assert w.npz.isChecked() is needed, key                    # the npz file: only where the viewer needs it
+    assert w.local.isChecked() and "--no-local-write" not in w.command()       # local writing: the runner's default
+    w.local.setChecked(False)
+    assert w.command()[-1] == "--no-local-write"
+    w.local.setChecked(True)
     assert w.log_path() == str(tmp_path / "original" / "mine_juice.log")
     assert [w.output.itemData(i) for i in range(w.output.count())] == ["text", "h5", "text+rates", "h5+rates", "both", "both+rates"]
     cmd = w.command()
     assert cmd[cmd.index("--solver") + 1] == "twostep" and cmd[cmd.index("--output") + 1] == "h5"
-    assert "--tables" in cmd and "--npz" in cmd and "--koh" in cmd
+    assert "--tables" in cmd and "--no-npz" in cmd and "--koh" in cmd
     # every choice apart: the kind of file, the rate tables, the npz file, the KOH column
-    w.out.setText(str(tmp_path / "run")); w.npz.setChecked(False); w.solver.setCurrentIndex(w.solver.findData("precise"))
-    w.output.setCurrentIndex(w.output.findData("text")); w.koh.setChecked(False)
+    w.out.setText(str(tmp_path / "run")); w.solver.setCurrentIndex(w.solver.findData("precise"))
+    w.output.setCurrentIndex(w.output.findData("text")); w.npz.setChecked(False); w.koh.setChecked(False)
     cmd = w.command()
     assert cmd[0] == start and cmd[cmd.index("--out") + 1] == str(tmp_path / "run") and "--run" in cmd
     assert cmd[cmd.index("--solver") + 1] == "precise" and "--enz" in cmd

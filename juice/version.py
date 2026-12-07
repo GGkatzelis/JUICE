@@ -1,4 +1,7 @@
-__version__ = "1.0.2"
+# Between releases the branch dev carries the number of the NEXT release with ".dev0" ("1.0.3.dev0": after 1.0.2,
+# before 1.0.3), so that a result file says which code wrote it.  At a release: the plain number here and in
+# CITATION.cff; right after it, on dev: the next number with ".dev0".
+__version__ = "1.0.3.dev0"
 __date__    = "2026-12-04"
 __authors__ = [
     "Georgios Gkatzelis and Franz Rohrer",

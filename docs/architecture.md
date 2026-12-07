@@ -118,11 +118,16 @@ is available to EASY expressions as `time` (seconds since the first ENZ line). A
 to depend on the state must enter `_kdep_names` in `_solve`, or it is silently held per row. The analytic
 Jacobian has no terms for the derivative of a live rate constant; Newton iterates on the true right-hand side.
 
-**Speed for large mechanisms** (same commits): reaction kernels on `ode_threads` cores (default 4) from
+**Speed for large mechanisms** (same commits): reaction kernels on several cores (`juice/core/cores.py`: the
+user's choice "Cores", else `ode_threads`, default 4) from
 `ode_threads_min_reactions` reactions on (20 000; `parallel_kernels.py`, bit-identical to one core); rate
 constants of the form (row factor) × (live setting)^n updated as one array statement (`live_forms.py`); each
 distinct rate text evaluated once per row; the parse of an elog of 5 MB or more kept in
-`~/.juice/parse_cache` (`parse_cache.py`; the key includes the elog text and the parser sources).
+`~/.juice/parse_cache` (`parse_cache.py`; the key includes the elog text and the parser sources). The rate
+output (`.kv`, `.pd`, the rates of the viewer, `KOH`) is taken during the run in the row-by-row modes TWOSTEP
+and warm BDF: one more call of the solver's rate evaluation after each output row, its buffers copied
+(`_RowRates` in `scenario_runner.py`, option `rates_in_run`); `_kinetics_compute` uses these rows when every
+output time has one and evaluates everything again from the results otherwise.
 
 **Not taken over from that branch:** its run-option table (`solver_options.py`: TOML above the scenario JSON,
 rtol default by solver). JUICE keeps its profiles, where the JSON written at prepare time carries the

@@ -174,7 +174,9 @@ def write(spec: Spec, out_dir: str, toml: str = "") -> dict:
 
 RUN_OPTIONS = {"live_settings": "True (default): settings that depend on species or time (RO2, COA) are evaluated "
                                "at every step of the solver; False: held for an output step, as EASY <= 6.00",
-               "ode_threads": "cores for the reaction kernels of mechanisms with at least ode_threads_min_reactions",
+               "ode_threads": "cores for the reaction kernels of mechanisms with at least ode_threads_min_reactions, "
+                              "for this run (without it: the number chosen in JUICE, box 'Cores' / juice.core.cores, "
+                              "else that of the settings file, else 4; never more than the computer has)",
                "ode_threads_min_reactions": "below this many reactions one core is used (default 20000)",
                "atol_floor": "absolute tolerance floor in molecules cm-3 (default 100)",
                "output_format": "cs (default): text .cs/.kv/.pd; h5: one compact <name>.cs.h5 that holds the three "
@@ -184,8 +186,17 @@ RUN_OPTIONS = {"live_settings": "True (default): settings that depend on species
                "h5_compress": "True: zlib in the .cs.h5 (smaller, slower)",
                "rate_tables": "True / False: write the rate tables .kv and .pd (without it: as export_kv_pd says)",
                "rate_npz": "True / False: write <name>_kinetics.npz and <name>_reactions.csv, the rate files the viewer "
-                           "reads for Process Analysis, Reactivity and Pathways (without it: as export_kv_pd says)",
+                           "reads for Process Analysis, Reactivity and Pathways when the rate tables are not in a "
+                           "compact file (without it: as export_kv_pd says, and not written when the compact file "
+                           "<name>.cs.h5 holds the rate tables: the viewer reads the rates from there)",
                "koh_column": "True: the OH reactivity [1/s] as column KOH of the results (needs no rate files)",
+               "rates_in_run": "True (default): rate constants and turnovers of the rate output are taken during the "
+                               "run, after each output row, from the buffers of the solver (TWOSTEP and warm BDF); "
+                               "False: all are evaluated again after the run, from the results",
+               "local_write": "auto (default): for a run folder on a network drive the result files are written on this "
+                              "computer first and moved to the run folder at the end, when the space is there; "
+                              "True: always; False: always straight into the run folder",
+               "local_write_dir": "folder on this computer for local_write (default: the system's temporary folder)",
                "koh_species": "name of the OH radical for koh_column and the kOH of the .pd (default OH, else GHO)"}
 
 

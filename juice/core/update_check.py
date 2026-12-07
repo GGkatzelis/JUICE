@@ -84,7 +84,14 @@ def _git(*args, timeout: float = 8.0) -> Tuple[int, str]:
 
 
 def _vtuple(v: str) -> Tuple[int, ...]:
-    return tuple(int(x) for x in re.findall(r"\d+", str(v))[:4])
+    """A version as numbers to compare: '1.0.10' is after '1.0.9', '1.0' is '1.0.0'.  A version between releases,
+    '1.0.3.dev0' (what the branch dev carries until 1.0.3 is released), is after 1.0.2 and before 1.0.3."""
+    s = str(v).strip().lower().lstrip("v")
+    m = re.match(r"\d+(?:\.\d+)*", s)
+    nums = [int(x) for x in m.group(0).split(".")][:4] if m else []
+    nums += [0] * (4 - len(nums))
+    dev = re.search(r"dev(\d*)", s[m.end():] if m else s)
+    return tuple(nums) + ((0, int(dev.group(1) or 0)) if dev else (1, 0))
 
 
 def installed() -> Dict:

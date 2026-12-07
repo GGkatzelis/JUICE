@@ -178,6 +178,10 @@ class Hub(QWidget):
         self.update_line.linkActivated.connect(self._update_link)
         self.update_checked.connect(self._show_update)
         self.check_for_update()
+        # how many cores a calculation uses: one choice for everything started from here (juice.core.cores)
+        from juice.gui.cores_box import CoresBox
+        self.cores_box = CoresBox(self, dark=True, label="Cores for a calculation", toml=self.toml)
+        self.cores_box.setGeometry(16, 12, 540, 26)
 
     def titles(self):
         return [b.title() for b in self.satellites]

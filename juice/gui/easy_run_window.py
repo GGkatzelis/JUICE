@@ -90,6 +90,10 @@ class EasyRunWindow(QWidget):
         self.solver.setCurrentIndex(max(0, i))
         row.addWidget(self.solver); row.addStretch()
         g.addLayout(row, r, 1, 1, 2); r += 1
+        g.addWidget(QLabel("Cores"), r, 0)
+        from juice.gui.cores_box import CoresBox
+        self.cores_box = CoresBox(label="", toml=self.toml)             # the one choice of JUICE, as in the start window
+        g.addWidget(self.cores_box, r, 1, 1, 2); r += 1
         g.addWidget(QLabel("Result files"), r, 0)
         row = QHBoxLayout()
         self.output = QComboBox()
@@ -106,11 +110,16 @@ class EasyRunWindow(QWidget):
         g.addLayout(row, r, 1, 1, 2); r += 1
         g.addWidget(QLabel("Also write"), r, 0, Qt.AlignmentFlag.AlignTop)
         col = QVBoxLayout(); col.setSpacing(2)
-        self.npz = QCheckBox("the reaction rates in a npz file (needed for Process Analysis, Reactivity and Pathways in the viewer)")
+        self.npz = QCheckBox("the reaction rates in a npz file (Process Analysis, Reactivity and Pathways of the viewer "
+                             "need it only when the rate tables are not in a compact file)")
         self.npz.setToolTip("<name>_kinetics.npz (rate constant and turnover of every reaction at every output time) and "
-                            "<name>_reactions.csv (the list of the reactions). The viewer reads only these two for "
-                            "Process Analysis, Reactivity and Pathways; it does not read the .kv and .pd tables for them.")
-        self.npz.setChecked(True); col.addWidget(self.npz)
+                            "<name>_reactions.csv (the list of the reactions).\n"
+                            "With the rate tables in the compact file <name>.cs.h5 the viewer reads the rates from that "
+                            "file, one reaction at a time, and the npz file is not needed: the box is then not ticked.\n"
+                            "With text files, or without rate tables, the viewer has the rates only from the npz file "
+                            "(it does not read the text .kv for them): the box is then ticked.")
+        col.addWidget(self.npz)
+        self.output.currentIndexChanged.connect(self._output_changed); self._output_changed()
         self.koh = QCheckBox("the OH reactivity as a column of the results (KOH)")
         self.koh.setToolTip("Sum over the reactions of OH of rate constant × the other reactants, at every output time, "
                             "from the same rate constants as the rate files. Needs neither the rate tables nor the npz file.")
@@ -119,6 +128,15 @@ class EasyRunWindow(QWidget):
         self.logbox.setToolTip("Every line of the log below, with the time at which it came, written while the run goes on: "
                                "the file can be read during the run. A new run of the same file replaces it.")
         self.logbox.setChecked(True); col.addWidget(self.logbox)
+        self.local = QCheckBox("write the result files on this computer first, then move them to the run folder "
+                               "(used for a run folder on a network drive)")
+        self.local.setToolTip("The compact file and the rate tables are written in many small pieces, which takes minutes "
+                              "over a network; one copy of the finished file is much faster.\n"
+                              "Ticked: for a run folder on a network drive the files are written into the temporary folder "
+                              "of this computer and moved at the end, when that disk has the space for them (the log says "
+                              "which way was taken and why). A run folder on a disk of this computer is written directly.\n"
+                              "Not ticked: always straight into the run folder.")
+        self.local.setChecked(True); col.addWidget(self.local)
         g.addLayout(col, r, 1, 1, 2); r += 1
         g.setColumnStretch(1, 1)
         v.addLayout(g)
@@ -151,6 +169,10 @@ class EasyRunWindow(QWidget):
             self.file.setText(path); self._file_changed(path)
 
     # ── the choices ──
+    def _output_changed(self, *_):
+        """The npz box follows the result files: not needed (not ticked) when a compact file holds the rate tables."""
+        self.npz.setChecked(str(self.output.currentData()) not in ("h5+rates", "both+rates"))
+
     def _start_dir(self) -> str:
         return str(self.settings.value("facsimile/last_dir", "") or sp.load_paths(self.toml).get("easy_root", ""))
 
@@ -331,6 +353,8 @@ class EasyRunWindow(QWidget):
         args += ["--output", fmt, "--tables" if rates else "--no-tables", "--npz" if self.npz.isChecked() else "--no-npz"]
         if self.koh.isChecked():
             args.append("--koh")
+        if not self.local.isChecked():
+            args.append("--no-local-write")
         return args
 
     def start(self):
@@ -343,6 +367,7 @@ class EasyRunWindow(QWidget):
         self._case_pairs = 0; self._pmt = []; self._show_notice()
         self.results_btn.setEnabled(False); self.cmp_btn.setEnabled(False); self.go.setEnabled(False); self.stop_btn.setEnabled(True)
         self.status.setText("preparing and running …")
+        self.cores_box.refresh()                        # what the run will read: the number stored now
         args = self.command()
         self._t_start = time.time()
         self._log_open(args)

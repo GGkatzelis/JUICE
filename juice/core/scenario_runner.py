@@ -192,12 +192,68 @@ def _eval_rates_full(compute_fn, reactions, ctx, kbuf):
             except: kbuf[i] = 0.0
     np.nan_to_num(kbuf, nan=0.0, posinf=0.0, neginf=0.0, copy=False)
 
+class _RowRates:
+    """Rate constants and turnovers of every output row, taken during the run (option rates_in_run).
+
+    After each output row the solver's own rate evaluation is called once more at the state that is written; its
+    buffers then hold the rate constant and the turnover of every reaction, and the values of the reactants that
+    are no species (HV, DIL, O2 ...).  They are copied here as the row of the rate tables: the values the
+    calculation works with, in place of a second evaluation of all settings and rate expressions after the run.
+    `oh_rx` (indices of the reactions that consume OH): only these rate constants are kept and no turnovers (the
+    OH reactivity alone is wanted)."""
+
+    def __init__(self, n_t, n_rxn, env_names, oh_rx=None):
+        self.oh = None if oh_rx is None else np.asarray(oh_rx, dtype=np.int64)
+        self.k = np.zeros((n_t, n_rxn if self.oh is None else len(self.oh)), dtype=np.float64)
+        self.v = np.zeros((n_t, n_rxn), dtype=np.float64) if self.oh is None else None
+        self.env = np.zeros((n_t, len(env_names)), dtype=np.float64)
+        self.env_names = list(env_names)
+        self.n = 0                  # rows taken
+        self.seconds = 0.0          # time the extra calls took
+        self.error = ""             # why the rows cannot be used (the rates are then calculated after the run)
+
+    def add(self, k_buf, v_buf, env_vals, seconds=0.0):
+        i = self.n
+        self.n += 1
+        self.seconds += seconds
+        if self.error or i >= len(self.k):
+            return
+        self.k[i] = k_buf if self.oh is None else k_buf[self.oh]
+        if self.v is not None:
+            self.v[i] = v_buf
+        self.env[i] = env_vals
+
+    def fail(self, why):
+        if not self.error:
+            self.error = str(why)
+
+    def complete(self, n_t):
+        return not self.error and self.n == n_t == len(self.k)
+
+
 def _as_bool(v, default=False):
     """Option value -> bool: a bool as it is, None -> default, any other value is True only for the
     texts 1 / true / yes / on (any case)."""
     if isinstance(v, bool): return v
     if v is None: return default
     return str(v).strip().lower() in ('1', 'true', 'yes', 'on')
+
+def _is_network_path(path) -> bool:
+    """True for a folder on a network drive (Windows: a UNC path, or a drive letter that is a network connection).
+    A drive made with `subst` from a local folder counts as local, as Windows reports it.  Elsewhere: False (the
+    option local_write = true asks for the local route whatever the folder is)."""
+    try:
+        p = os.path.abspath(str(path))
+        if p.startswith('\\\\') or p.startswith('//'):
+            return True
+        if os.name != 'nt':
+            return False
+        import ctypes
+        drive = os.path.splitdrive(p)[0]
+        return bool(drive) and ctypes.windll.kernel32.GetDriveTypeW(drive + '\\') == 4        # DRIVE_REMOTE
+    except Exception:
+        return False
+
 
 class ScenarioRunner:
     def __init__(self, config_path):
@@ -297,6 +353,7 @@ class ScenarioRunner:
             self._show_results(out_path)
         except Exception as e:
             self.failed = True
+            self._stage_abandon()
             print(f"\n[ERROR] [CRITICAL ERROR] Simulation failed!")
             print(f"Error Details: {str(e)}")
             import traceback
@@ -2314,13 +2371,17 @@ class ScenarioRunner:
         print(f"  [SOLVER] profile={self.cfg.get('solver_profile', '?')}")
         step_limit = float(_hmax_easy) if _hmax_easy is not None \
                      else float(_solver_toml.get('hmax', 60.0))
-        # Multi-core reaction kernels (parallel_kernels.py, 2026-11-14): `ode_threads` (JSON or TOML [solver],
-        # default 4; 1 = the serial kernels) for mechanisms with at least `ode_threads_min_reactions` reactions
-        # (default 20000; below that the thread start costs more than it saves).  Results are bit-identical.
+        # Multi-core reaction kernels (parallel_kernels.py, 2026-11-14) for mechanisms with at least
+        # `ode_threads_min_reactions` reactions (default 20000; below that the thread start costs more than it
+        # saves).  Results are bit-identical.  The number of cores (juice.core.cores): `ode_threads` of the scenario
+        # or the command line, else the choice of the user (box "Cores" of the start window and the run windows),
+        # else `ode_threads` of the settings file, else 4; never more than this computer has; 1 = the serial kernels.
         _par_rhs = _par_vel = _par_pl = None
+        self._cores_used = 1
         if _use_numba:
             try:
-                _nt = int(float(self.cfg.get('ode_threads', _solver_toml.get('ode_threads', 4))))
+                from juice.core import cores as _cores
+                _nt, _nt_why = _cores.resolve(self.cfg.get('ode_threads'), _solver_toml.get('ode_threads'))
                 _nt_min = int(float(self.cfg.get('ode_threads_min_reactions', _solver_toml.get('ode_threads_min_reactions', 20000))))
                 if _nt > 1 and len(self.mechanism.reactions) >= _nt_min:
                     import juice.core.parallel_kernels as _pk
@@ -2332,12 +2393,15 @@ class ScenarioRunner:
                         _par_rhs = (_pk.rhs_par, _lay['v'] + _lay['s'])
                         _par_vel = (_pk.vel_par, _lay['v'])
                         _par_pl = (_pk.pl_par, _lay['v'] + _lay['p'] + _lay['l'])
-                        print(f">>> [ODE] reaction kernels on {_nt} cores (ode_threads; species dealt out by work)")
+                        self._cores_used = _nt
+                        print(f">>> [ODE] reaction kernels on {_nt} cores of {_cores.available()} ({_nt_why}; "
+                              "species dealt out by work)")
                     else:
                         print(">>> [ODE] reaction kernels on 1 core (reactant arrays not in reaction order)")
                 else:
-                    print(">>> [ODE] reaction kernels on 1 core" + ("" if _nt <= 1 else
-                          f" ({len(self.mechanism.reactions)} reactions < ode_threads_min_reactions {_nt_min})"))
+                    print(">>> [ODE] reaction kernels on 1 core" + (f" ({_nt_why})" if _nt <= 1 else
+                          f" ({len(self.mechanism.reactions)} reactions < ode_threads_min_reactions {_nt_min}; "
+                          f"a mechanism of that size would use {_nt}: {_nt_why})"))
             except Exception as _e_par:
                 _par_rhs = _par_vel = _par_pl = None
                 print(f">>> [ODE] multi-core kernels not available ({_e_par}); serial kernels used")
@@ -3058,6 +3122,38 @@ class ScenarioRunner:
         seg_y_list = [y0[:, np.newaxis]]
         y_seg = y0.copy()
 
+        # Rates of every output row taken during the run (option rates_in_run, default on): in the row-by-row
+        # modes TWOSTEP and warm BDF of a scenario with settings from an elog file.  After each output row the
+        # rate evaluation of the solver is called once more at the state that is written (_RowRates).  Every other
+        # mode, and a run in which such a call fails, calculates the rates after the run (_kinetics_compute).
+        _rr = None
+        _rr_tables, _rr_npz, _rr_koh = self._rate_output()
+        if ((_rr_tables or _rr_npz or _rr_koh) and _perstep_snap and bool(self._s_vec)
+                and (_use_twostep or (_perstep_warm and _use_numba))
+                and _as_bool(self._solver_setting('rates_in_run', True), True)):
+            try:
+                _rr = _RowRates(len(self.t_span), len(self.mechanism.reactions), _env_r_unique_names,
+                                None if (_rr_tables or _rr_npz) else self._oh_reactions()[2])
+            except MemoryError:
+                print("  [RATES] not enough memory to keep the rates of every row during the run: "
+                      "they are calculated after the run")
+                _rr = None
+        self._row_rates = _rr
+
+        def _rr_take_ode(t_abs, y):
+            """Row of the rate tables (BDF): one more right-hand-side call at the state written.  What the call
+            leaves behind for the solver (density term of the Jacobian, counters) is put back."""
+            _c0 = time.perf_counter()
+            _keep = (_dlnm_last[0], self.eval_count, self.last_progress_print_time, dict(_prof))
+            try:
+                system_ode(t_abs - _t_offset, y)
+                _rr.add(_k_buf, _v_buf_stoich, np.maximum(_env_vals_buf, 0.0), time.perf_counter() - _c0)
+            except Exception as _e_rr:
+                _rr.fail(f"{type(_e_rr).__name__}: {_e_rr}")
+            finally:
+                _dlnm_last[0], self.eval_count, self.last_progress_print_time = _keep[:3]
+                _prof.update(_keep[3])
+
         # first_step: JSON (GUI combo) takes precedence over TOML default.
         _fs_json = self.cfg.get('first_step', None)
         if _fs_json is not None:
@@ -3149,6 +3245,16 @@ class ScenarioRunner:
                                extra_P=_ts_extra_P, extra_L=_ts_extra_L,
                                pre=_ts_pre if (_live_on or _k_row_dep or 'O1D' in _pss_species_set
                                                or bool(cont_sources)) else None, par=_par_pl)
+            def _rr_take_ts(t_abs, y):
+                """Row of the rate tables (TWOSTEP): one more production/loss call at the state written."""
+                _c0 = time.perf_counter()
+                try:
+                    _ts_pl(t_abs, np.maximum(y, 0.0))
+                    _ts_pl.ncall -= 1
+                    _rr.add(_k_buf, _ts_pl.v_buf, np.maximum(_env_vals_buf, 0.0), time.perf_counter() - _c0)
+                except Exception as _e_rr:
+                    _rr.fail(f"{type(_e_rr).__name__}: {_e_rr}")
+
             n_out_steps = len(self.t_span) - 1
             _ts_stats = dict(nfcn=0, naccpt=0, nrejec=0, nstart=0)
             _ts_warned = False
@@ -3198,6 +3304,8 @@ class ScenarioRunner:
                         print(f"\n  [TS-CHECK] row {step_idx} t0={t0:.0f}: max |dP/L - dODE|/|dODE| = {np.max(_bad):.3e} "
                               f"at {_species_names[_ib]} (P-L*y {_f_pl[_ib]:.4e} vs ode {_f_ode[_ib]:.4e}); "
                               f"{int(np.sum(_bad > 1e-6))} species differ")
+                if _rr is not None and step_idx == 0:
+                    _rr_take_ts(t0, y_seg)            # the first output row: the state at the start of the run
                 _st = {}
                 _y_row0 = y_seg.copy() if _ts_check else None
                 _y_held = y_seg[_held_idx] if _held_idx.size else None
@@ -3224,6 +3332,8 @@ class ScenarioRunner:
                     y_seg = np.where(np.isfinite(y_seg), y_seg, 0.0)
                 seg_t_list.append(np.array([t1]))
                 seg_y_list.append(y_seg[:, np.newaxis])
+                if _rr is not None:
+                    _rr_take_ts(t1, y_seg)            # with the settings of this row, before those of the next
                 M_snap_step = float(_s_snap.get('M', self.get_M(t0)))
                 M_end, M_snap_step = _M_row_end(y_seg, t0, t1, M_snap_step)
                 if M_snap_step > 0 and abs(M_end / M_snap_step - 1.0) > 1e-10:
@@ -3272,6 +3382,8 @@ class ScenarioRunner:
                     _wsolver.D[0, _held_idx] = y_seg[_held_idx]
                     _wsolver.D[1:, _held_idx] = 0.0
                 _atol_vec = np.maximum(_atol_floor, _rtol * np.maximum(y_seg, 0.0))
+                if _rr is not None and step_idx == 0:
+                    _rr_take_ode(t0, y_seg)           # the first output row: the state at the start of the run
                 if _wsolver is not None and _is_discontinuity(t0):
                     # Soft (in-place) cold restart: same state as a fresh BDF().
                     _h0 = _fs_val if _fs_val > 0 else min(_wsolver.h_abs, 1e-3)
@@ -3328,6 +3440,8 @@ class ScenarioRunner:
                         _wsolver.D[0] = y_seg
                 seg_t_list.append(np.array([t1]))
                 seg_y_list.append(y_seg[:, np.newaxis])
+                if _rr is not None:
+                    _rr_take_ode(t1, y_seg)           # with the settings of this row, before those of the next
                 M_snap_step = float(_s_snap.get('M', self.get_M(t0)))
                 M_end, M_snap_step = _M_row_end(y_seg, t0, t1, M_snap_step)
                 if M_snap_step > 0 and abs(M_end / M_snap_step - 1.0) > 1e-10:
@@ -3736,13 +3850,15 @@ class ScenarioRunner:
         # reactions of OH are kept.  The rate constants are then evaluated before the .cs is written.
         # The rate output has two parts that can be chosen apart: the tables .kv / .pd (option rate_tables) and the
         # viewer's rate files <stem>_kinetics.npz + <stem>_reactions.csv (option rate_npz).  Without these options
-        # both follow export_kv_pd, as before.
-        _base_rates = _as_bool(self.cfg.get('export_kv_pd'), False)
-        _want_tables = _as_bool(self.cfg.get('rate_tables'), _base_rates)
-        _want_npz = _as_bool(self.cfg.get('rate_npz'), _base_rates)
+        # both follow export_kv_pd -- but for the rate files of a run whose compact file holds the rate tables: the
+        # viewer reads the rates from the table kv of <stem>.cs.h5 (run_rates), so the two files would only repeat
+        # it (a GECKO-A nonanal run: 0.3 GB and 20 to 60 s).  rate_npz = true writes them all the same.
+        _want_tables, _want_npz, _want_koh = self._rate_output()
+        _rates_in_h5 = _want_tables and self._out_fmt() in ('h5', 'both')
         _want_rates = _want_tables or _want_npz
+        self._stage_begin(len(df), len(df.columns) + 1, _want_tables, _want_npz)
         _kin = None
-        if _as_bool(self.cfg.get('koh_column'), False):
+        if _want_koh:
             try:
                 _t0_koh = time.time()
                 _kin = self._kinetics_compute(df, koh_only=not _want_rates)
@@ -3760,14 +3876,14 @@ class ScenarioRunner:
                 print(f"  [KOH] not written: {type(_e_koh).__name__}: {_e_koh}")
                 _kin = None
 
-        out_path = os.path.join(self.root, f"{self._stem}.cs")
+        out_path = os.path.join(self._outdir(), f"{self._stem}.cs")
         if self._out_fmt() in ('h5', 'both'):
             self._h5_write('cs', df, fresh=True)
         if self._out_fmt() != 'h5':
             _write_csv(out_path, df, _juice_header(self._stem, getattr(self, '_ode_backend', 'python')), file_type='cs')
             print(f"  ... Saved to {out_path}")
         else:
-            out_path = os.path.join(self.root, f"{self._stem}.cs.h5")
+            out_path = os.path.join(self._outdir(), f"{self._stem}.cs.h5")
             print("  ... text .cs not written (output_format = h5)")
 
         # Export kv/pd only when requested ("export_kv_pd" in the scenario JSON: the Run step's
@@ -3776,16 +3892,141 @@ class ScenarioRunner:
             if _kin is None or _kin.get('koh_only'):
                 _kin = self._kinetics_compute(df)
             self._kinetics_write(df, _kin, tables=_want_tables, npz=_want_npz)
+            _kin = None
+            self._row_rates = None                    # the arrays of the rates are no longer needed
             if not _want_tables:
                 print("  (.kv / .pd tables not written: option rate_tables is off)")
-            if not _want_npz:
+            if not _want_npz and _rates_in_h5:
+                print(f"  (_kinetics.npz and _reactions.csv not written: the viewer reads the rates from the table kv "
+                      f"of {self._stem}.cs.h5; option rate_npz = true writes them too)")
+            elif not _want_npz:
                 print("  (rate files of the viewer, _kinetics.npz and _reactions.csv, not written: option rate_npz is "
                       "off; Process Analysis, Reactivity and Pathways need them)")
         else:
             print("  (kv/pd export skipped — tick 'Also write the reaction rates and production/loss "
                   "budgets' on the Run step, or set \"export_kv_pd\": true in the scenario JSON)")
 
-        return out_path
+        return self._stage_finish(out_path)
+
+    # ── the result files on this computer first, then to the run folder (option local_write) ──────────────────
+    def _outdir(self):
+        """The folder the result files are written into: the run folder, or the local folder of _stage_begin."""
+        return getattr(self, '_stage_dir', '') or self.root
+
+    def _solver_setting(self, key, default=None):
+        """A run option: the scenario file, else [solver] of the settings file, else `default`."""
+        if self.cfg.get(key) is not None:
+            return self.cfg.get(key)
+        try:
+            import tomllib as _tl
+            _tp = getattr(self, '_toml_path', None) or os.path.join(_JUICE_ROOT, "settings.toml")
+            with open(_tp, 'rb') as _fh:
+                _v = _tl.load(_fh).get('solver', {}).get(key)
+            return default if _v is None else _v
+        except Exception:
+            return default
+
+    def _output_bytes(self, n_t, n_cs, want_tables, want_npz):
+        """Size of the result files of this run, estimated before they are written [bytes]: text 14 characters a
+        value, the compact file 4 (float32) or 8 bytes, the npz file at most its two float32 arrays."""
+        n_rxn = len(self.mechanism.reactions) if self.mechanism is not None else 0
+        n_sp = len(getattr(self.solver, 'species', []) or [])
+        cols = n_cs + ((2 * n_rxn + 2 * n_sp + 2) if want_tables else 0)
+        fmt = self._out_fmt()
+        total = 0.0
+        if fmt != 'h5':
+            total += n_t * cols * 14.0 + cols * 100.0
+        if fmt in ('h5', 'both'):
+            total += n_t * cols * (8.0 if str(self.cfg.get('h5_dtype', 'float32')).lower() == 'float64' else 4.0)
+        if want_npz:
+            total += n_t * 2.0 * n_rxn * 4.0 + n_rxn * 200.0
+        return total
+
+    def _stage_begin(self, n_t, n_cs, want_tables, want_npz):
+        """Decide where the result files are written.  Option local_write:
+          auto (default)  a run folder on a network drive: the files are written into a folder on this computer and
+                          moved to the run folder at the end, one piece each, when this computer has the space for
+                          them; a run folder on a disk of this computer is written directly, as before
+          true            the local folder first whatever the run folder is;   false   always directly.
+        Option local_write_dir names the local folder (default: the temporary folder of the system).
+        Why: the compact file and the rate tables are written in many small pieces; over a network that takes
+        minutes (a GECKO-A nonanal run: 231 s on a network drive, about 40 s on the local disk), one copy of the
+        finished file is much faster.  Until the move the run folder holds no result file of this run."""
+        self._stage_dir = ''
+        mode = str(self._solver_setting('local_write', 'auto')).strip().lower()
+        if mode in ('0', 'false', 'no', 'off'):
+            return
+        forced = mode in ('1', 'true', 'yes', 'on')
+        if not forced and not _is_network_path(self.root):
+            return
+        import shutil
+        import tempfile
+        need = self._output_bytes(n_t, n_cs, want_tables, want_npz)
+        base = str(self._solver_setting('local_write_dir', '') or '').strip() or tempfile.gettempdir()
+        try:
+            if _is_network_path(base):
+                print(f"  [OUTPUT] written straight into the run folder: the folder for local writing, {base}, is on a "
+                      "network drive itself (option local_write_dir)")
+                return
+            os.makedirs(base, exist_ok=True)
+            free = shutil.disk_usage(base).free
+            if free < need * 1.2 + 1.0e9:
+                print(f"  [OUTPUT] written straight into the run folder: the result files need about {need / 1e9:.1f} GB "
+                      f"and {base} has {free / 1e9:.1f} GB free (option local_write; local_write_dir names another folder)")
+                return
+            self._stage_dir = tempfile.mkdtemp(prefix=f"juice_{self._stem}_", dir=base)
+        except OSError as _e:
+            print(f"  [OUTPUT] written straight into the run folder: no local folder ({type(_e).__name__}: {_e})")
+            self._stage_dir = ''
+            return
+        print(f"  [OUTPUT] the result files are written on this computer first ({self._stage_dir}; about "
+              f"{need / 1e9:.1f} GB, {free / 1e9:.0f} GB free) and moved to {self.root} at the end "
+              "(option local_write; false: straight into the run folder)")
+
+    def _stage_finish(self, out_path):
+        """Move the result files from the local folder to the run folder: each is copied under the name
+        <file>.part and gets its name when it is complete, so a file with the name of a result is always a whole
+        one; the time of the file is kept.  Returns the path of the results in the run folder."""
+        stage = getattr(self, '_stage_dir', '')
+        if not stage:
+            return out_path
+        import shutil
+        names = sorted(os.listdir(stage))
+        print(f"  [OUTPUT] moving {len(names)} result file(s) to {self.root} ...")
+        _t0 = time.time(); _total = 0
+        try:
+            os.makedirs(self.root, exist_ok=True)
+            for name in names:
+                src, dst = os.path.join(stage, name), os.path.join(self.root, name)
+                _st = os.stat(src); _t1 = time.time()
+                shutil.copyfile(src, dst + '.part')
+                os.replace(dst + '.part', dst)
+                os.utime(dst, (_st.st_atime, _st.st_mtime))
+                os.remove(src)
+                _dt = max(time.time() - _t1, 1e-3); _total += _st.st_size
+                print(f"  ... {name}: {_st.st_size / 1e6:.0f} MB in {_dt:.0f} s ({_st.st_size / 1e6 / _dt:.0f} MB/s)")
+            os.rmdir(stage)
+        except OSError as _e:
+            self._stage_keep = True
+            raise RuntimeError(f"the result files could not be moved to the run folder {self.root} "
+                               f"({type(_e).__name__}: {_e}).  The run itself is complete: the files that are not in "
+                               f"the run folder yet are in {stage}; copy them from there.")
+        self._stage_dir = ''
+        print(f"  [OUTPUT] moved: {_total / 1e6:.0f} MB in {time.time() - _t0:.0f} s")
+        return os.path.join(self.root, os.path.basename(out_path))
+
+    def _stage_abandon(self):
+        """A run that failed before its result files were complete: the local folder with the pieces is removed
+        (after a failed move the complete files stay there, and the error names the folder)."""
+        stage = getattr(self, '_stage_dir', '')
+        if not stage or getattr(self, '_stage_keep', False) or not os.path.isdir(stage):
+            return
+        try:
+            import shutil
+            shutil.rmtree(stage)
+            print(f"  [OUTPUT] the unfinished result files in {stage} were removed")
+        except OSError as _e:
+            print(f"  [OUTPUT] unfinished result files are left in {stage} ({type(_e).__name__}: {_e})")
 
     def _out_fmt(self):
         """output_format: cs = text .cs/.kv/.pd (default), h5 = <stem>.cs.h5 only, both"""
@@ -3800,7 +4041,7 @@ class ScenarioRunner:
         are then written from the arrays, without a DataFrame of that width."""
         import glob as _glob
         from juice.core import juice_h5 as _h5
-        path = os.path.join(self.root, f"{self._stem}.cs.h5")
+        path = os.path.join(self._outdir(), f"{self._stem}.cs.h5")
         if frame is not None:
             names = [str(c) for c in frame.columns]
             block = lambda a, b: frame.iloc[:, a:b].values
@@ -3823,6 +4064,7 @@ class ScenarioRunner:
         _opts = {k: self.cfg.get(k) for k in ('solver_method', 'rtol', 'ode_backend', 'ode_threads', 'live_settings',
                                                'koh_column', 'output_format', 'h5_dtype', 'h5_compress')
                  if self.cfg.get(k) is not None}
+        _opts['cores_used'] = int(getattr(self, '_cores_used', 1))
         _t0 = time.time()
         _h5.write_table(path, group, _time, names, block, dtype=_dt,
                         compress=_as_bool(self.cfg.get('h5_compress'), False), kind=kind, nC=nC, formula=formula,
@@ -3836,6 +4078,24 @@ class ScenarioRunner:
                 _h5.add_species_table(path, _tsvs, names, log=print)
             except Exception as _e_sp:
                 print(f"  [h5] species table not stored: {type(_e_sp).__name__}: {_e_sp}")
+
+    def _rate_output(self):
+        """What rate output this run writes: (tables .kv / .pd, rate files of the viewer, column KOH).
+        Without the options rate_tables / rate_npz both follow export_kv_pd -- but for the rate files of a run
+        whose compact file holds the rate tables (the viewer reads the rates from there)."""
+        base = _as_bool(self.cfg.get('export_kv_pd'), False)
+        tables = _as_bool(self.cfg.get('rate_tables'), base)
+        in_h5 = tables and self._out_fmt() in ('h5', 'both')
+        npz = _as_bool(self.cfg.get('rate_npz'), base and not in_h5)
+        return tables, npz, _as_bool(self.cfg.get('koh_column'), False)
+
+    def _oh_reactions(self):
+        """(name of the OH radical or None, its index or -1, indices of the reactions that consume it)."""
+        name = self._oh_species()
+        idx = list(self.solver.species).index(name) if name else -1
+        rx = [i for i, rxn in enumerate(self.mechanism.reactions)
+              if idx >= 0 and any(r['idx'] == idx for r in getattr(rxn, 'reactants_parsed', []))]
+        return name, idx, rx
 
     def _oh_species(self):
         """Name of the OH radical among the integrated species: option koh_species, else OH, else GHO (GECKO-A
@@ -3872,19 +4132,32 @@ class ScenarioRunner:
         - simulation_reactions.csv : human-readable reaction manifest
         M is already in simulation_results.csv.
         """
-        print("\n>>> [DATA] Computing reaction kinetics (k-values + turnovers)..." if not koh_only else
-              "\n>>> [DATA] Computing the rate constants of the reactions of OH (OH reactivity)...")
         n_t   = len(self.sol.t)
         n_rxn = len(self.mechanism.reactions)
 
         _species_names = list(self.solver.species)
         _compute_rates = self._compute_rates_fn
         # reactions that consume OH (for the OH reactivity)
-        _oh_name = self._oh_species()
-        _oh_idx = _species_names.index(_oh_name) if _oh_name else -1
-        _oh_rx = [i for i, rxn in enumerate(self.mechanism.reactions)
-                  if _oh_idx >= 0 and any(r['idx'] == _oh_idx for r in getattr(rxn, 'reactants_parsed', []))]
+        _oh_name, _oh_idx, _oh_rx = self._oh_reactions()
         _oh_rx_arr = np.array(_oh_rx, dtype=np.int64)
+
+        # The rows taken during the run (_RowRates, option rates_in_run), when every output row has one: the
+        # rate constants and turnovers the calculation worked with.  Otherwise they are evaluated here again.
+        _rr = getattr(self, '_row_rates', None)
+        if _rr is not None and not _rr.complete(n_t):
+            print("  [RATES] the rows taken during the run are not used ("
+                  + (_rr.error or f"{_rr.n} rows for {n_t} output times") + "): the rates are calculated again")
+            _rr = None
+        if _rr is not None and not koh_only and _rr.oh is not None:
+            _rr = None                                  # only the reactions of OH were kept
+        if _rr is not None and koh_only and _rr.oh is not None and not np.array_equal(_rr.oh, _oh_rx_arr):
+            _rr = None
+        if _rr is not None:
+            print(f"\n>>> [DATA] Reaction kinetics: rate constants{'' if koh_only else ' and turnovers'} of the "
+                  f"{n_t} output rows were taken during the run ({_rr.seconds:.1f} s; option rates_in_run)")
+        else:
+            print("\n>>> [DATA] Computing reaction kinetics (k-values + turnovers)..." if not koh_only else
+                  "\n>>> [DATA] Computing the rate constants of the reactions of OH (OH reactivity)...")
 
         # ── PRE-EXTRACT: species concentrations as contiguous numpy matrix ─────────
         # df[col].iloc[t_i] in a loop is ~100× slower than numpy indexing.
@@ -3948,10 +4221,16 @@ class ScenarioRunner:
         # contain scalar math (exp, KMT functions, etc.).  Everything else is
         # optimised: numpy indexing instead of pandas, pre-extracted arrays instead
         # of repeated interpolation calls.
-        k_arr  = np.zeros((n_t, len(_oh_rx) if koh_only else n_rxn), dtype=np.float64)
+        if _rr is not None:
+            k_arr = _rr.k if (_rr.oh is None) == (not koh_only) else _rr.k[:, _oh_rx_arr]
+            for _ni, _nn in enumerate(_rr.env_names):
+                if _nn in _eff_env_arrs:
+                    _eff_env_arrs[_nn] = _rr.env[:, _ni]
+        else:
+            k_arr  = np.zeros((n_t, len(_oh_rx) if koh_only else n_rxn), dtype=np.float64)
         _k_loc = np.zeros(n_rxn)
 
-        for t_i in range(n_t):
+        for t_i in range(n_t if _rr is None else 0):      # not with the rows of the run
             t_abs = self.sol.t[t_i]
             M_now = M_arr[t_i]
             T_now = T_arr[t_i]
@@ -4062,10 +4341,13 @@ class ScenarioRunner:
         # All env reactants (HV, DIL, Q*, O1D, …) come from _eff_env_arrs — filled
         # during the k-loop from the fully-evaluated ctx.  No special-casing needed.
 
-        print("  ... computing turnovers (vectorised)...")
-        v_arr = k_arr.copy()   # shape (n_t, n_rxn), start with k
+        if _rr is not None:
+            v_arr = _rr.v
+        else:
+            print("  ... computing turnovers (vectorised)...")
+            v_arr = k_arr.copy()   # shape (n_t, n_rxn), start with k
 
-        for i, rxn in enumerate(self.mechanism.reactions):
+        for i, rxn in enumerate(self.mechanism.reactions if _rr is None else ()):
             # ODE species reactants
             for r in rxn.reactants_parsed:
                 col_i = _sp_idx_map.get(_species_names[r['idx']])
@@ -4123,7 +4405,7 @@ class ScenarioRunner:
 
         # ── SAVE NPZ (internal format) ────────────────────────────────────────────
         if npz:
-            npz_path = os.path.join(self.root, f"{self._stem}_kinetics.npz")
+            npz_path = os.path.join(self._outdir(), f"{self._stem}_kinetics.npz")
             np.savez_compressed(npz_path,
                                 time_s=self.sol.t.astype(np.float64),
                                 k_values=k_arr.astype(np.float32),
@@ -4132,7 +4414,7 @@ class ScenarioRunner:
             print(f"  ... Kinetics saved to {npz_path}  "
                   f"({n_rxn} reactions × {n_t} timesteps, float32)")
 
-            man_path = os.path.join(self.root, f"{self._stem}_reactions.csv")
+            man_path = os.path.join(self._outdir(), f"{self._stem}_reactions.csv")
             man_df = pd.DataFrame(rows_manifest)
             with open(man_path, 'w', newline='', encoding='utf-8') as _mfh:
                 _mfh.write(f"# {_juice_header(self._stem, getattr(self, '_ode_backend', 'python'))}\n")
@@ -4150,7 +4432,7 @@ class ScenarioRunner:
             hdr   = f"{lbl}:{r_str}-->{p_str}"[:60]
             kv_cols[f"k_{hdr}"] = k_arr[:, i]
             kv_cols[f"v_{hdr}"] = v_arr[:, i]
-        kv_path = os.path.join(self.root, f"{self._stem}.kv")
+        kv_path = os.path.join(self._outdir(), f"{self._stem}.kv")
         if self._out_fmt() in ('h5', 'both'):
             # columns k_R00000, v_R00000, k_R00001, ... straight from the two arrays
             def _kv_block(a, b):
@@ -4161,6 +4443,15 @@ class ScenarioRunner:
                 _o[:, ~_ev] = v_arr[:, _j[~_ev] // 2]
                 return _o
             self._h5_write('kv', names=[c for c in kv_cols if c != 'TIME_s'], block=_kv_block)
+            # the list of the reactions into the same file: with it the file alone gives the viewer the rates
+            try:
+                from juice.core import juice_h5 as _h5m
+                _man_text = (f"# {_juice_header(self._stem, getattr(self, '_ode_backend', 'python'))}\n"
+                             + pd.DataFrame(rows_manifest).to_csv(index=False, lineterminator="\n"))
+                _h5m.write_reactions(os.path.join(self._outdir(), f"{self._stem}.cs.h5"), _man_text, n_rxn)
+                print(f"  ... h5 reactions: the list of the {n_rxn} reactions (the viewer reads the rates from this file)")
+            except Exception as _e_man:
+                print(f"  [h5] list of the reactions not stored: {type(_e_man).__name__}: {_e_man}")
         if self._out_fmt() != 'h5':
             _write_csv(kv_path, pd.DataFrame(kv_cols).set_index('TIME_s'),
                        _juice_header(self._stem, getattr(self, '_ode_backend', 'python')), file_type='kv')
@@ -4189,7 +4480,7 @@ class ScenarioRunner:
             pd_cols[f"D_{sp}"] = D_arr[:, j]
         if _kOH_arr is not None:
             pd_cols['kOH'] = _kOH_arr  # Σ k_i × [X_i] s⁻¹, ohne [OH]
-        pd_path = os.path.join(self.root, f"{self._stem}.pd")
+        pd_path = os.path.join(self._outdir(), f"{self._stem}.pd")
         if self._out_fmt() in ('h5', 'both'):
             _pd_names = [c for c in pd_cols if c != 'TIME_s']
             self._h5_write('pd', names=_pd_names,
@@ -4224,7 +4515,9 @@ if __name__ == "__main__":
                               "(large mechanisms). See settings.toml [solver]")
     # Run options on the command line: they override the scenario JSON and settings.toml for this run
     _parser.add_argument("--rtol", default=None, help="relative tolerance")
-    _parser.add_argument("--threads", default=None, help="ode_threads: cores for the reaction kernels")
+    _parser.add_argument("--threads", default=None,
+                         help="ode_threads: cores for the reaction kernels of this run (default: the number chosen "
+                              "in JUICE, box 'Cores'; python -m juice.core.cores shows and sets it)")
     _parser.add_argument("--hmax", default=None, help="largest step [s]")
     _parser.add_argument("--first-step", dest="first_step", default=None, help="first step after a restart [s]")
     _parser.add_argument("--kvpd", dest="kvpd", action="store_true", default=None, help="write .kv/.pd")

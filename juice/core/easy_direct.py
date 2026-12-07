@@ -296,25 +296,39 @@ def main(argv=None) -> int:
     ap.add_argument("--tables", dest="tables", action="store_true", default=None, help="write the rate tables .kv and .pd (default, unless --no-kvpd)")
     ap.add_argument("--no-tables", dest="tables", action="store_false", help="results only: no .kv and .pd tables")
     ap.add_argument("--npz", dest="npz", action="store_true", default=None,
-                    help="write the rate files of the viewer, <stem>_kinetics.npz and <stem>_reactions.csv (default, unless --no-kvpd)")
-    ap.add_argument("--no-npz", dest="npz", action="store_false", help="no rate files of the viewer (Process Analysis, Reactivity and Pathways stay empty)")
+                    help="write the rate files of the viewer, <stem>_kinetics.npz and <stem>_reactions.csv (default "
+                         "unless --no-kvpd; not by default when a compact file holds the rate tables: the viewer "
+                         "reads the rates from it)")
+    ap.add_argument("--no-npz", dest="npz", action="store_false",
+                    help="no rate files of the viewer (without rate tables in a compact file, Process Analysis, "
+                         "Reactivity and Pathways then stay empty)")
     ap.add_argument("--koh", action="store_true", help="write the OH reactivity as column KOH of the results")
+    ap.add_argument("--local-write", dest="local_write", action="store_true", default=None,
+                    help="write the result files on this computer first and move them to the run folder at the end, "
+                         "whatever the run folder is (default: only for a run folder on a network drive, when the space is there)")
+    ap.add_argument("--no-local-write", dest="local_write", action="store_false",
+                    help="write the result files straight into the run folder, also on a network drive")
     ap.add_argument("--run", action="store_true", help="run the solver after the preparation")
     a = ap.parse_args(argv)
     toml = a.toml or sp.pick_toml([])
     say = lambda s: print(s, flush=True)
     tables = (not a.no_kvpd) if a.tables is None else a.tables
-    npz = (not a.no_kvpd) if a.npz is None else a.npz
+    if a.npz is not None:
+        npz = a.npz
+    else:               # not said: None = the runner's rule (written, but not next to rate tables in a compact file)
+        npz = None if (tables and not a.no_kvpd) else (not a.no_kvpd)
     options = {}
-    if tables != npz:                                  # chosen apart; otherwise export_kv_pd says it, as before
+    if npz is not None and (a.npz is not None or npz != tables):   # chosen apart; otherwise export_kv_pd says it
         options["rate_tables"] = tables
         options["rate_npz"] = npz
     if a.output != "text":
         options["output_format"] = a.output
     if a.koh:
         options["koh_column"] = True
+    if a.local_write is not None:
+        options["local_write"] = a.local_write
     try:
-        res = prepare(a.file, a.out, a.enz, a.include, toml, a.solver, tables or npz, log=say, options=options)
+        res = prepare(a.file, a.out, a.enz, a.include, toml, a.solver, tables or bool(npz), log=say, options=options)
     except (FileNotFoundError, RuntimeError) as e:
         say(f"[easy_direct] NOT PREPARED: {e}")
         return 2

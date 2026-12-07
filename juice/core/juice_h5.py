@@ -18,6 +18,9 @@ File layout  <stem>.cs.h5   (read with h5py / IDL H5_* or NCDF_* / MATLAB h5read
         variable  nC       (n_columns)  int16    carbon atoms, -1 unknown               (group cs; optional)
         variable  formula  (n_columns)  string   empty if unknown                       (group cs; optional)
         group attributes   precision (float32|float64), compressed, plus the options of the run when given
+    group  reactions   the list of the reactions in the order of group kv (written with kv): variable csv = the text
+                       of <stem>_reactions.csv (index, label, reactants, products, rate expression; zlib), attribute
+                       count.  With it the file alone gives the viewer the rates (run_rates.RunRates).
 
 Read:
     r = H5Run("run.h5");  r.groups;  r.header;  r.names("cs");  y = r.col("OH");  d = r.cols(["OH", "HO2"]);  r.time
@@ -124,6 +127,24 @@ def species_arrays(names, state_species, tsv_paths):
     return kind, np.array(nc, dtype=np.int16), f
 
 
+def write_reactions(path, csv_text, count):
+    """The list of the reactions of the run inside the file (group 'reactions'): the text of <stem>_reactions.csv, in
+    the order of the columns k_R00000, v_R00000, k_R00001, ... of group kv.  With it the file alone holds what
+    Process Analysis, Reactivity and Pathways need: no <stem>_kinetics.npz, no <stem>_reactions.csv."""
+    raw = str(csv_text).encode("utf-8")
+    ds = _nc4().Dataset(path, "a")
+    try:
+        if "reactions" in ds.groups:
+            return False
+        g = ds.createGroup("reactions")
+        g.createDimension("n", len(raw))
+        g.createVariable("csv", "u1", ("n",), zlib=True, complevel=4)[:] = np.frombuffer(raw, dtype=np.uint8)
+        g.setncattr("count", int(count))
+    finally:
+        ds.close()
+    return True
+
+
 # --------------------------------------------------------------------------------------------- reading
 class LazyFrame:
     """Just enough of a pandas DataFrame for the plot / analysis code: .columns, .index, ["name"] -> Series, `in`,
@@ -210,6 +231,20 @@ class H5Run:
 
     def col_at(self, group, i):
         return np.asarray(self._ds.groups[group].variables["data"][i, :], dtype=np.float64)
+
+    def n_cols(self, group="cs"):
+        """number of columns of a group, without reading their names"""
+        return len(self._ds.groups[group].dimensions["col"])
+
+    def data(self, group="cs"):
+        """the netCDF variable data (columns x times) of a group, for readers that take blocks of their own"""
+        return self._ds.groups[group].variables["data"]
+
+    def reactions_csv(self):
+        """the stored list of the reactions (text of <stem>_reactions.csv), or None for a file without it"""
+        if "reactions" not in self._ds.groups:
+            return None
+        return self._ds.groups["reactions"].variables["csv"][:].tobytes().decode("utf-8")
 
     def col(self, name, group="cs"):
         return self.col_at(group, self.index(group)[name])

@@ -38,6 +38,29 @@ def test_every_tab_draws(viewer, tab):
     assert viewer.right_tabs.currentIndex() == index
 
 
+def test_the_time_axes_name_the_day_of_the_run(viewer):
+    """The label of every time axis comes from one place, viewer.time_label(), and carries the day when the run has
+    one (the run of the test is timed from a calendar day or from zero: both are right as time_label says)."""
+    import datetime as dt
+    from juice.gui import experiment_plots as ep
+    label = viewer.time_label()
+    assert label == ep.viewer_time_label(viewer) and label.startswith("Time of Day (UTC)")
+    day = dt.datetime.fromtimestamp(viewer._midnight_unix, dt.timezone.utc)
+    assert (f"{day:%Y-%m-%d}" in label) == (day.year > 2000)
+    viewer.right_tabs.setCurrentIndex(viewer._tab("Timeseries"))
+    QApplication.processEvents()
+    assert viewer.ax1.get_xlabel() == label
+    for name in ("Overview", "Timeseries"):
+        tab = viewer.right_tabs.widget(viewer._tab(name))
+        group = getattr(tab, "group", None)
+        if group is not None:
+            from juice.gui.overview_tab import grid_time_label
+            assert group.xlabel == grid_time_label(viewer)
+            assert group.xlabel in (viewer.time_label("hour (UTC)"), "hour of day (UTC)")
+            shown = [p.ax.get_xlabel() for p in group.panels if p.xlabel]
+            assert all(x == group.xlabel for x in shown)
+
+
 def test_budget_and_reactivity_of_a_species(viewer):
     viewer.right_tabs.setCurrentIndex(viewer._tab("Process Analysis"))
     viewer._update_budget("A")
